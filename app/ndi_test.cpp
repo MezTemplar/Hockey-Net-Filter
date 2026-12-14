@@ -1,4 +1,5 @@
 // ndi_test send <raw_bgra_file> <ndi name> [fps]   -- loops 1920x1080 BGRA frames as an NDI source
+// ndi_test pipe <ndi name> [fps]   -- reads raw 1920x1080 BGRA frames from stdin (e.g. from ffmpeg) and sends them as an NDI source
 // ndi_test grab <source substring> <out.raw> <count>   -- saves N BGRA frames from an NDI source
 #include <Processing.NDI.Lib.h>
 #include <chrono>
@@ -8,10 +9,23 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include <io.h>
+#include <fcntl.h>
 int main(int argc, char** argv) {
-    if (argc < 4) return 1;
+    if (argc < 3) return 1;
     const int W = 1920, H = 1080; const size_t FS = (size_t)W * H * 4;
     NDIlib_initialize(); std::string mode = argv[1];
+    if (mode == "pipe") {
+        _setmode(_fileno(stdin), _O_BINARY); double fps = argc > 3 ? atof(argv[3]) : 60;
+        NDIlib_send_create_t sc; sc.p_ndi_name = argv[2]; sc.clock_video = true; auto s = NDIlib_send_create(&sc);
+        std::vector<uint8_t> buf(FS); printf("streaming stdin as NDI '%s' at %.0f fps\n", argv[2], fps);
+        while (fread(buf.data(), 1, FS, stdin) == FS) {
+            NDIlib_video_frame_v2_t v; v.xres = W; v.yres = H; v.FourCC = NDIlib_FourCC_video_type_BGRA; v.frame_rate_N = (int)(fps * 1000); v.frame_rate_D = 1000;
+            v.picture_aspect_ratio = 16.f / 9; v.frame_format_type = NDIlib_frame_format_type_progressive; v.line_stride_in_bytes = W * 4; v.p_data = buf.data();
+            NDIlib_send_send_video_v2(s, &v);
+        }
+        NDIlib_send_destroy(s); return 0;
+    }
     if (mode == "send") {
         std::ifstream f(argv[2], std::ios::binary | std::ios::ate); size_t sz = (size_t)f.tellg(); f.seekg(0);
         std::vector<char> data(sz); f.read(data.data(), sz); size_t nf = sz / FS; double fps = argc > 4 ? atof(argv[4]) : 60;

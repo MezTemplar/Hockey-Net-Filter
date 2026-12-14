@@ -80,7 +80,7 @@ app\build\netfilter.exe ckpt\net_v4.engine "<input NDI source name>" NETFILTER_O
 - Press `b` to toggle bypass (frames pass through unmodified) and `q` to quit.
 - Only 1920x1080 BGRA/BGRX frames are processed. Anything else is passed through.
 
-To test without a camera, `ndi_test.exe send <raw_bgra_file> <name>` loops a raw 1080p BGRA file as an NDI source, and `ndi_test.exe grab <name> <out.raw> <count>` saves frames from an NDI source.
+To test without a camera, `ndi_test.exe send <raw_bgra_file> <name>` loops a raw 1080p BGRA file as an NDI source, `app\preview.bat <video> [start seconds]` streams any video file as the NDI source `NETIN` (decoded by FFmpeg), and `ndi_test.exe grab <name> <out.raw> <count>` saves frames from an NDI source.
 
 ## Training your own model
 
@@ -107,7 +107,6 @@ Run these from the repository root with the virtual environment active. `netfilt
 | `app/` | C++/CUDA live filter (`main.cu`), NDI test tool (`ndi_test.cpp`), CMake build |
 | `netfilter/` | Model, synthetic net renderer, training and export scripts |
 | `tools/` | Dataset extraction, clean-tile selection, real net harvesting |
-| `samples/` | A few example frames and training previews |
 | `baseline.py` | Simple non-learned baseline (blackhat detection + OpenCV inpainting) |
 
 ## Current status
@@ -117,12 +116,12 @@ Run these from the repository root with the virtual environment active. `netfilt
 - The thin mesh is removed cleanly on real footage, with only a faint residual grid. Players and sticks look intact in the samples.
 
 **Not yet working**
-- **Speed.** About 20 ms per 1080p frame on an RTX 4090 Laptop GPU, around 50 fps. 60 fps needs under 16.7 ms.
+- **Speed and stability.** `trtexec` reports about 20 ms per 1080p frame for the model. Inside the live app the GPU time measured 8-19 ms, and end-to-end frame rate over local NDI loopback fluctuated between about 12 and 60 fps. The cause hasn't been pinned down. Suspects are the CPU cost of NDI's BGRA compression and the GPU power state on a laptop. Switching NDI to UYVY, which halves the data, and running the network at half resolution are the planned fixes.
 - **The top rope.** It is only partly removed and can leave dark blotches. This is worst for diagonal and very thick ropes, because clean real examples were only found for horizontal ropes.
 - **Single frame only.** The model doesn't use neighbouring frames yet, so it can't use the net's movement across the scene as the camera pans.
 
 **Planned**
-1. Run the network at half resolution (pixel-unshuffle stem) to reach 60 fps.
+1. Use UYVY for NDI in and out, and run the network at half resolution (pixel-unshuffle stem), to reach a steady 60 fps.
 2. Add many more rope examples: more real ropes with scale and rotation, and more realistic procedural ropes.
 3. Add a temporal version that takes the previous frame as input.
 
@@ -134,4 +133,4 @@ Run these from the repository root with the virtual environment active. `netfilt
 
 ## Licence
 
-No licence has been chosen yet. NDI and TensorRT are subject to their own licences and are not redistributed here.
+MIT. See [LICENSE](LICENSE). NDI and TensorRT are subject to their own licences and are not redistributed here.
