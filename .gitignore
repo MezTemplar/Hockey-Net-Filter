@@ -1,0 +1,10 @@
+dataset/
+.venv/
+__pycache__/
+app/build/
+ckpt/*.engine
+ckpt/*_snap.pt
+ckpt/net_v2_20k.pt
+*.log
+*.raw
+samples/train*/

@@ -1,0 +1,18 @@
+cmake_minimum_required(VERSION 3.24)
+project(netfilter LANGUAGES CXX CUDA)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CUDA_ARCHITECTURES 89)
+set(NDI_DIR "C:/Program Files/NDI/NDI 6 SDK")
+set(TRT_DIR "C:/Program Files/TensorRT")
+find_package(CUDAToolkit REQUIRED)
+add_executable(netfilter main.cu)
+target_include_directories(netfilter PRIVATE "${NDI_DIR}/Include" "${TRT_DIR}/include")
+target_link_directories(netfilter PRIVATE "${NDI_DIR}/Lib/x64" "${TRT_DIR}/lib")
+target_link_libraries(netfilter PRIVATE Processing.NDI.Lib.x64 nvinfer_11 CUDA::cudart)
+add_custom_command(TARGET netfilter POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${NDI_DIR}/Bin/x64/Processing.NDI.Lib.x64.dll" $<TARGET_FILE_DIR:netfilter>
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${TRT_DIR}/bin/nvinfer_11.dll" $<TARGET_FILE_DIR:netfilter>)
+add_executable(ndi_test ndi_test.cpp)
+target_include_directories(ndi_test PRIVATE "${NDI_DIR}/Include")
+target_link_directories(ndi_test PRIVATE "${NDI_DIR}/Lib/x64")
+target_link_libraries(ndi_test PRIVATE Processing.NDI.Lib.x64)
