@@ -20,14 +20,16 @@ def harvest(p):
     for y in range(0, 1080 - 383, 192):
         for x in range(0, 1920 - 383, 192):
             ap = a[y:y+384, x:x+384]; ok = ice_ok[y:y+384, x:x+384].mean()
-            if ok > 0.97 and ap.mean() > 0.06 and (ar[y:y+384, x:x+384] > 0.5).mean() > 0.02: out.append((p, x, y, float(ap.mean()), float(ok)))
+            if ok > 0.97 and ((ap.mean() > 0.06 and (ar[y:y+384, x:x+384] > 0.5).mean() > 0.02) or ap.mean() > 0.12): out.append((p, x, y, float(ap.mean()), float(ok)))
     return out, (a * 255).astype(np.uint8), F
 if __name__ == '__main__':
     sc = {}
     for r in csv.DictReader(open('dataset/net_scores.csv')):
         f = r['file'].replace(chr(92), '/')
         if '/raw/' in f and float(r['score']) > 0.02: sc[f] = float(r['score'])
-    files = sorted(sc); print(len(files), 'candidate frames', flush=True)
+    files = sorted(sc)
+    files = [f for f in files if not (0.105 <= sc[f] <= 0.113) or hash(f) % 8 == 0]  # thin out the static idle view
+    print(len(files), 'candidate frames', flush=True)
     rows = []; bank = []; fbank = []
     with ThreadPoolExecutor(6) as ex:
         for out, a, F in ex.map(harvest, files):
