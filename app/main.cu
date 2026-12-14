@@ -54,9 +54,10 @@ __global__ void to_planar(const unsigned char* src, int fmt, int sw, int sh, __h
 }
 
 // one thread per pixel pair -> UYVY (BT.709, limited range)
-__global__ void planar_to_uyvy(const __half* src, uchar4* dst, int w, int h) {
+__global__ void planar_to_uyvy(const __half* modelOut, const __half* orig, int keepRows, uchar4* dst, int w, int h) {
     int px = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y * blockDim.y + threadIdx.y;
     if (px >= (w >> 1) || y >= h) return;
+    const __half* src = (y < keepRows) ? orig : modelOut;
     int n = w * h, i0 = y * w + 2 * px;
     float Y[2], U = 0.f, V = 0.f;
     for (int k = 0; k < 2; k++) {
@@ -76,16 +77,17 @@ static std::vector<char> readFile(const std::string& p) {
 }
 
 int main(int argc, char** argv) {
-    std::vector<std::string> pos; std::string late = "drop";
+    std::vector<std::string> pos; std::string late = "drop"; int keepTop = 0;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
-        if (a == "--late" && i + 1 < argc) late = argv[++i]; else pos.push_back(a);
+        if (a == "--late" && i + 1 < argc) late = argv[++i]; else if (a == "--keep-top" && i + 1 < argc) keepTop = atoi(argv[++i]); else pos.push_back(a);
     }
     if (pos.size() < 3 || (late != "drop" && late != "pass" && late != "none")) {
-        printf("usage: netfilter <engine> <input NDI source substring> <output NDI name> [--late drop|pass|none]\n"
+        printf("usage: netfilter <engine> <input NDI source substring> <output NDI name> [--late drop|pass|none] [--keep-top <rows>]\n"
                "  --late drop  (default) if a frame took longer than the frame interval, discard the next input frame\n"
                "  --late pass  ...send the next frame unprocessed instead (net visible for that frame)\n"
-               "  --late none  never skip\n");
+               "  --late none  never skip\n"
+               "  --keep-top N copy the top N rows (of a 1080-line frame) through unfiltered, e.g. to protect a burned-in timestamp\n");
         return 1;
     }
     const std::string enginePath = pos[0], wanted = pos[1], outName = pos[2];
@@ -101,6 +103,7 @@ int main(int argc, char** argv) {
     auto dims = engine->getTensorShape(inName);
     const int PH = (int)dims.d[2], PW = (int)dims.d[3], PN = PW * PH;
     printf("Engine processes %dx%d\n", PW, PH);
+    const int keepRows = keepTop * PH / 1080;
 
     CK(cudaSetDeviceFlags(cudaDeviceScheduleBlockingSync));
     cudaStream_t st; CK(cudaStreamCreateWithFlags(&st, cudaStreamNonBlocking));
@@ -167,7 +170,7 @@ int main(int argc, char** argv) {
         dim3 blk(32, 8), grd((PW + 31) / 32, (PH + 7) / 8), grd2(((PW >> 1) + 31) / 32, (PH + 7) / 8);
         to_planar<<<grd, blk, 0, st>>>(dSrc, bgra ? FMT_BGRA : FMT_UYVY, sw, sh, dIn, PW, PH);
         if (!ctx->enqueueV3(st)) { fprintf(stderr, "enqueueV3 failed\n"); break; }
-        planar_to_uyvy<<<grd2, blk, 0, st>>>(dOut, dUyvyOut, PW, PH);
+        planar_to_uyvy<<<grd2, blk, 0, st>>>(dOut, dIn, keepRows, dUyvyOut, PW, PH);
         uint8_t* out = hOut[ob]; ob = (ob + 1) % NB;
         CK(cudaMemcpyAsync(out, dUyvyOut, 2 * PN, cudaMemcpyDeviceToHost, st));
         cudaEventRecord(e1, st);

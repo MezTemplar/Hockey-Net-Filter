@@ -15,4 +15,4 @@ add_custom_command(TARGET netfilter POST_BUILD
 add_executable(ndi_test ndi_test.cpp)
 target_include_directories(ndi_test PRIVATE "${NDI_DIR}/Include")
 target_link_directories(ndi_test PRIVATE "${NDI_DIR}/Lib/x64")
-target_link_libraries(ndi_test PRIVATE Processing.NDI.Lib.x64)
+target_link_libraries(ndi_test PRIVATE Processing.NDI.Lib.x64 gdi32)

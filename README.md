@@ -75,7 +75,7 @@ TensorRT 11 only builds strongly typed networks, so the FP16 precision comes fro
 ### 3. Run it
 
 ```bat
-app\build\netfilter.exe ckpt\net_v6_1080.engine "<input NDI source name>" NETFILTER_OUT [--late drop|pass|none]
+app\build\netfilter.exe ckpt\net_v6_1080.engine "<input NDI source name>" NETFILTER_OUT [--late drop|pass|none] [--keep-top <rows>]
 ```
 
 - The second argument is a substring of the NDI source name to connect to.
@@ -86,15 +86,16 @@ app\build\netfilter.exe ckpt\net_v6_1080.engine "<input NDI source name>" NETFIL
   - `drop` (default) discards the next input frame.
   - `pass` sends the next frame unprocessed.
   - `none` never skips.
+- `--keep-top N` copies the top N rows of the frame through unfiltered. Use `--keep-top 60` to keep the preview timestamp crisp.
 - The console shows the output and input frame rates, GPU time, total time per frame, and counts of skipped and dropped frames.
 
 ### Previewing a recording
 
 ```bat
-app\preview.bat "C:\path\to\recording.avi" 300
+app\preview.bat "C:\path\to\recording.avi" 300 --timestamp
 ```
 
-This streams the recording as the NDI source `NETIN` (the start time in seconds is optional). Run `netfilter.exe` against `NETIN`, then open NDI Studio Monitor and pick `NETOUT` for the filtered feed and `NETIN` for the original.
+This streams the recording as the NDI source `NETIN`. The start time in seconds (here 300) and `--timestamp` are both optional. With `--timestamp`, a small yellow counter in the top centre of every frame shows the recording's file name and the position as `HH:MM:SS:FF`, where FF is the frame within the second. Run `netfilter.exe` against `NETIN` with `--keep-top 60`, then open NDI Studio Monitor and pick `NETOUT` for the filtered feed and `NETIN` for the original. Both show the same counter, so you can quote exact moments when reporting issues.
 
 Other test tools: `ndi_test.exe send <raw_bgra_file> <name>` loops a raw 1080p BGRA file as an NDI source, and `ndi_test.exe grab <name> <out.raw> <count>` saves frames from an NDI source.
 

@@ -1,8 +1,14 @@
 // ndi_test send <raw_bgra_file> <ndi name> [fps]   -- loops 1920x1080 BGRA frames as an NDI source
-// ndi_test pipe <ndi name> [fps] [uyvy]   -- reads raw 1920x1080 BGRA frames from stdin (e.g. from ffmpeg) and sends them as an NDI source
+// ndi_test pipe <ndi name> [fps] [uyvy] [--timestamp] [--start <seconds>] [--label <text>]
+//     -- reads raw 1920x1080 frames from stdin (e.g. from ffmpeg) and sends them as an NDI source.
+//        --timestamp burns a small yellow top-centre "label  HH:MM:SS:FF" counter into every frame
+//        (FF = frame within the second); --start is the video position of the first frame in seconds.
+//        Options must come after the positional arguments.
 // ndi_test grab <source substring> <out.raw> <count>   -- saves N BGRA frames from an NDI source
 #include <Processing.NDI.Lib.h>
+#include <windows.h>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -11,6 +17,49 @@
 #include <vector>
 #include <io.h>
 #include <fcntl.h>
+
+struct TextMask { int w = 0, h = 0; std::vector<uint8_t> a; };
+
+// Renders text with GDI (anti-aliased, white on black) and returns the coverage mask.
+static TextMask renderText(const std::string& s, int px) {
+    HDC dc = CreateCompatibleDC(nullptr);
+    HFONT f = CreateFontA(-px, 0, 0, 0, FW_BOLD, 0, 0, 0, ANSI_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, FIXED_PITCH | FF_MODERN, "Consolas");
+    HGDIOBJ of = SelectObject(dc, f);
+    SIZE sz; GetTextExtentPoint32A(dc, s.c_str(), (int)s.size(), &sz);
+    const int pad = 6; TextMask m; m.w = sz.cx + 1 + 2 * pad; m.h = sz.cy + 2 * pad;
+    BITMAPINFO bi = {}; bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER); bi.bmiHeader.biWidth = m.w; bi.bmiHeader.biHeight = -m.h; bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr; HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    HGDIOBJ ob = SelectObject(dc, bmp);
+    memset(bits, 0, (size_t)m.w * m.h * 4);
+    SetBkMode(dc, TRANSPARENT); SetTextColor(dc, RGB(255, 255, 255)); TextOutA(dc, pad, pad, s.c_str(), (int)s.size()); TextOutA(dc, pad + 1, pad, s.c_str(), (int)s.size());
+    m.a.resize((size_t)m.w * m.h);
+    for (size_t i = 0; i < m.a.size(); i++) m.a[i] = ((uint8_t*)bits)[i * 4 + 1];
+    SelectObject(dc, ob); SelectObject(dc, of); DeleteObject(bmp); DeleteObject(f); DeleteDC(dc);
+    return m;
+}
+
+// Composites the mask (yellow text on a 55% black box) at the top centre of a W x H frame.
+static void burnText(uint8_t* frame, int W, bool uyvy, const TextMask& m) {
+    const float bg = 0.9f; const int x0 = ((W - m.w) / 2) & ~1, y0 = 10;
+    for (int y = 0; y < m.h; y++) {
+        for (int x = 0; x < m.w; x += 2) {
+            float t0 = m.a[(size_t)y * m.w + x] / 255.f, t1 = (x + 1 < m.w ? m.a[(size_t)y * m.w + x + 1] : 0) / 255.f;
+            if (uyvy) {
+                uint8_t* p = frame + ((size_t)(y0 + y) * W + x0 + x) * 2;  // U Y0 V Y1
+                float ta = 0.5f * (t0 + t1), U = p[0], V = p[2], Y0 = p[1], Y1 = p[3];
+                Y0 = (Y0 * (1 - bg) + 16 * bg) * (1 - t0) + 219 * t0; Y1 = (Y1 * (1 - bg) + 16 * bg) * (1 - t1) + 219 * t1;
+                U = (U * (1 - bg) + 128 * bg) * (1 - ta) + 16 * ta; V = (V * (1 - bg) + 128 * bg) * (1 - ta) + 138 * ta;
+                p[0] = (uint8_t)(U + 0.5f); p[1] = (uint8_t)(Y0 + 0.5f); p[2] = (uint8_t)(V + 0.5f); p[3] = (uint8_t)(Y1 + 0.5f);
+            } else {
+                for (int k = 0; k < 2 && x + k < m.w; k++) {
+                    uint8_t* p = frame + ((size_t)(y0 + y) * W + x0 + x + k) * 4; float t = k ? t1 : t0;  // B G R A
+                    p[0] = (uint8_t)(p[0] * (1 - bg) * (1 - t) + 0.5f); p[1] = (uint8_t)((p[1] * (1 - bg)) * (1 - t) + 255 * t + 0.5f); p[2] = (uint8_t)((p[2] * (1 - bg)) * (1 - t) + 255 * t + 0.5f);
+                }
+            }
+        }
+    }
+}
+
 int main(int argc, char** argv) {
     if (argc < 3) return 1;
     const int W = 1920, H = 1080; const size_t FS = (size_t)W * H * 4;
@@ -18,8 +67,19 @@ int main(int argc, char** argv) {
     if (mode == "pipe") {
         _setmode(_fileno(stdin), _O_BINARY); double fps = argc > 3 ? atof(argv[3]) : 60; bool uy = argc > 4 && !strcmp(argv[4], "uyvy"); const size_t PS = uy ? (size_t)W * H * 2 : FS;
         NDIlib_send_create_t sc; sc.p_ndi_name = argv[2]; sc.clock_video = true; auto s = NDIlib_send_create(&sc);
-        std::vector<uint8_t> buf(PS); printf("streaming stdin as NDI '%s' at %.0f fps\n", argv[2], fps);
+        bool ts = false; double start = 0; std::string label;
+        for (int i = 3; i < argc; i++) { std::string a = argv[i]; if (a == "--timestamp") ts = true; else if (a == "--start" && i + 1 < argc) start = atof(argv[++i]); else if (a == "--label" && i + 1 < argc) label = argv[++i]; }
+        std::vector<uint8_t> buf(PS); printf("streaming stdin as NDI '%s' at %.0f fps%s\n", argv[2], fps, ts ? " with timestamp overlay" : "");
+        const long long fpsI = (long long)llround(fps), startFrames = (long long)llround(start * fps);
+        long long idx = 0; std::string lastTxt; TextMask mask;
         while (fread(buf.data(), 1, PS, stdin) == PS) {
+            if (ts) {
+                long long tot = startFrames + idx++, sec = tot / fpsI; char t[64];
+                snprintf(t, sizeof t, "%02lld:%02lld:%02lld:%02lld", sec / 3600, (sec / 60) % 60, sec % 60, tot % fpsI);
+                std::string txt = label.empty() ? std::string(t) : label + "  " + t;
+                if (txt != lastTxt) { mask = renderText(txt, 26); lastTxt = txt; }
+                burnText(buf.data(), W, uy, mask);
+            }
             NDIlib_video_frame_v2_t v; v.xres = W; v.yres = H; v.FourCC = uy ? NDIlib_FourCC_video_type_UYVY : NDIlib_FourCC_video_type_BGRA; v.frame_rate_N = (int)(fps * 1000); v.frame_rate_D = 1000;
             v.picture_aspect_ratio = 16.f / 9; v.frame_format_type = NDIlib_frame_format_type_progressive; v.line_stride_in_bytes = W * (uy ? 2 : 4); v.p_data = buf.data();
             NDIlib_send_send_video_v2(s, &v);
