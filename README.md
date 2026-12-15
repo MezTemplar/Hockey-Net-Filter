@@ -48,9 +48,9 @@ Camera / vMix  --NDI-->  [ netfilter.exe ]  --NDI-->  vMix input
 
 ### 1. Build the live filter
 
-```bat
+```powershell
 cd app
-build.bat
+.uild.bat
 ```
 
 This produces `app\build\netfilter.exe` and `app\build\ndi_test.exe` and copies the NDI and TensorRT DLLs next to them.
@@ -59,23 +59,23 @@ This produces `app\build\netfilter.exe` and `app\build\ndi_test.exe` and copies 
 
 Engines are specific to the GPU and TensorRT version, so build them on the machine that will run the stream. The engine's size sets the processing size: a 1080 engine outputs 1080p, a 720 engine outputs 720p (the 1080p input is resized on the GPU).
 
-```bash
+```powershell
 python -m venv .venv
-.venv\Scripts\python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu130
-.venv\Scripts\python -m pip install numpy opencv-python-headless onnx onnxruntime
+.\.venv\Scripts\python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu130
+.\.venv\Scripts\python -m pip install numpy opencv-python-headless onnx onnxruntime
 
-.venv\Scripts\python -m netfilter.export_onnx ckpt\net_v12.pt 1080 1920 v5c
-.venv\Scripts\python -m netfilter.export_onnx ckpt\net_v12.pt 720 1280 v5c
-"C:\Program Files\TensorRT\bin\trtexec.exe" --onnx=ckpt\net_v12_1080c.onnx --saveEngine=ckpt\net_v12_1080c.engine
-"C:\Program Files\TensorRT\bin\trtexec.exe" --onnx=ckpt\net_v12_720c.onnx --saveEngine=ckpt\net_v12_720c.engine
+.\.venv\Scripts\python -m netfilter.export_onnx ckpt\net_v12.pt 1080 1920 v5c
+.\.venv\Scripts\python -m netfilter.export_onnx ckpt\net_v12.pt 720 1280 v5c
+& "C:\Program Files\TensorRT\bin\trtexec.exe" --onnx=ckpt\net_v12_1080c.onnx --saveEngine=ckpt\net_v12_1080c.engine
+& "C:\Program Files\TensorRT\bin\trtexec.exe" --onnx=ckpt\net_v12_720c.onnx --saveEngine=ckpt\net_v12_720c.engine
 ```
 
 TensorRT 11 only builds strongly typed networks, so the FP16 precision comes from the exported ONNX file. `export_onnx.py` already does this. The last argument selects the model: `v5c` is the current model with the brightness calibration, `v5` is the same without it, and `v4` is for the older `net_v4.pt`.
 
 ### 3. Run it
 
-```bat
-app\build\netfilter.exe ckpt\net_v12_1080c.engine "<input NDI source name>" NETFILTER_OUT [--late drop|pass|none] [--keep-top <rows>]
+```powershell
+.\app\build\netfilter.exe ckpt\net_v12_1080c.engine "<input NDI source name>" NETFILTER_OUT [--late drop|pass|none] [--keep-top <rows>]
 ```
 
 - The second argument is a substring of the NDI source name to connect to.
@@ -91,8 +91,8 @@ app\build\netfilter.exe ckpt\net_v12_1080c.engine "<input NDI source name>" NETF
 
 ### Previewing a recording
 
-```bat
-app\preview.bat "C:\path\to\recording.avi" 300 --timestamp
+```powershell
+.\app\preview.bat "C:\path\to\recording.avi" 300 --timestamp
 ```
 
 This streams the recording as the NDI source `NETIN`. The start time in seconds (here 300) and `--timestamp` are both optional. With `--timestamp`, a small yellow counter in the top centre of every frame shows the recording's file name and the position as `HH:MM:SS:FF`, where FF is the frame within the second. Run `netfilter.exe` against `NETIN` with `--keep-top 60`, then open NDI Studio Monitor and pick `NETOUT` for the filtered feed and `NETIN` for the original. Both show the same counter, so you can quote exact moments when reporting issues.
@@ -103,7 +103,7 @@ Other test tools: `ndi_test.exe send <raw_bgra_file> <name>` loops a raw 1080p B
 
 The model is trained on your own footage. The scripts expect two source recordings; the paths are set at the top of `tools/extract_frames.py`.
 
-```bash
+```powershell
 python tools/extract_frames.py a            # 1 frame / 2 s  -> dataset/raw
 python tools/extract_frames.py b
 python tools/extract_frames.py a clips      # 9-frame clips  -> dataset/clips (for future temporal models)
@@ -112,18 +112,25 @@ python tools/classify_net.py                # per-frame net score -> dataset/net
 python tools/tile_scores.py                 # per-tile net score
 python tools/clean_tiles.py                 # net-free tiles -> dataset/clean_tiles.csv
 python tools/harvest_alpha.py               # real net alpha + colour maps -> dataset/alpha_bank.npy, fg_bank.npy
-NF_ROPE_ONLY=1 python tools/harvest_alpha.py   # rope-containing real nets -> dataset/alpha_bank_rope.npy, fg_bank_rope.npy
+$env:NF_ROPE_ONLY = 1; python tools/harvest_alpha.py; Remove-Item Env:NF_ROPE_ONLY   # rope-containing real nets -> dataset/alpha_bank_rope.npy, fg_bank_rope.npy
 python tools/far_tiles.py                   # tiles above the rope -> dataset/far_candidates.csv
-# (dataset/clean_tiles5.csv = clean_tiles.csv plus 1,200 random far_candidates rows)
-NF_BANK=rope NF_TILES=dataset/clean_tiles.csv NF_LR=6e-4 python -m netfilter.train 40000 net_v11          # from scratch
-NF_SNAP=1 NF_BANK=rope NF_TILES=dataset/clean_tiles5.csv NF_LR=1.5e-4 python -m netfilter.train 10000 net_v12 ckpt/net_v11_mid.pt   # fine-tune, snapshots in ckpt/snap/
+# dataset/clean_tiles5.csv = clean_tiles.csv plus 1,200 random far_candidates rows
+
+# from scratch
+$env:NF_BANK = 'rope'; $env:NF_TILES = 'dataset/clean_tiles.csv'; $env:NF_LR = 6e-4
+python -m netfilter.train 40000 net_v11
+
+# fine-tune, with numbered snapshots in ckpt/snap/
+$env:NF_SNAP = 1; $env:NF_TILES = 'dataset/clean_tiles5.csv'; $env:NF_LR = 1.5e-4
+python -m netfilter.train 10000 net_v12 ckpt/net_v11_mid.pt
+Remove-Item Env:NF_BANK, Env:NF_TILES, Env:NF_LR, Env:NF_SNAP
 ```
 
-Run these from the repository root with the virtual environment active. `netfilter/train.py` writes a before/after image of a few real crops to `samples/train/` every 1,000 steps, and keeps a numbered copy of the weights in `ckpt/snap/` when `NF_SNAP=1`. Intermediate checkpoints differ a lot, so judge them with `tools/validate.py` (below) and pick the best one, not just the last. The `dataset/` folder is large and is excluded from git.
+Run these in PowerShell from the repository root, with the virtual environment active (`.\.venv\Scripts\Activate.ps1`). `netfilter/train.py` writes a before/after image of a few real crops to `samples/train/` every 1,000 steps, and keeps a numbered copy of the weights in `ckpt/snap/` when `NF_SNAP=1`. Intermediate checkpoints differ a lot, so judge them with `tools/validate.py` (below) and pick the best one, not just the last. The `dataset/` folder is large and is excluded from git.
 
 ### Checking a model
 
-```bash
+```powershell
 python tools/validate.py ckpt/net_v12.pt v5 cal
 ```
 
