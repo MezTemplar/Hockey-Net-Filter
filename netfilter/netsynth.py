@@ -12,7 +12,7 @@ def _smooth_noise(n, h, w, cells, dev):
     return F.interpolate(g, size=(h, w), mode='bicubic', align_corners=False)
 
 
-def render_net(n, h, w, dev='cuda', scale=None, p_none=0.15):
+def render_net(n, h, w, dev='cuda', scale=None, p_none=0.15, return_rope=False):
     """Returns alpha (n,1,h,w) in [0,1] and colour (n,3,1,1) of the net layer.
     scale: optional (n,) tensor ~ zoom factor (1.0 = line spacing ~25px)."""
     ys = torch.arange(h, device=dev).float().view(1, h, 1).expand(n, h, w)
@@ -69,29 +69,31 @@ def render_net(n, h, w, dev='cuda', scale=None, p_none=0.15):
     ah = lines(v, sh, wh, ph)
     mesh = (1 - (1 - av) * (1 - ah)) * mesh_on
     alpha = 1 - (1 - mesh) * (1 - rope)
-    alpha = alpha.unsqueeze(1)
+    alpha = torch.stack([alpha, rope], 1)  # channel 0: whole net, channel 1: rope only
     sig = float(_u(1, 0.0, 1.2, 'cpu'))
     if sig > 0.15:
         k = int(sig * 3) * 2 + 1
         ker = torch.exp(-0.5 * (torch.arange(k, device=dev).float() - k // 2) ** 2 / sig ** 2)
         ker = (ker / ker.sum())
-        alpha = F.conv2d(F.pad(alpha, (k // 2, k // 2, 0, 0), mode='replicate'), ker.view(1, 1, 1, k))
-        alpha = F.conv2d(F.pad(alpha, (0, 0, k // 2, k // 2), mode='replicate'), ker.view(1, 1, k, 1))
+        alpha = F.conv2d(F.pad(alpha, (k // 2, k // 2, 0, 0), mode='replicate'), ker.view(1, 1, 1, k).expand(2, 1, 1, k), groups=2)
+        alpha = F.conv2d(F.pad(alpha, (0, 0, k // 2, k // 2), mode='replicate'), ker.view(1, 1, k, 1).expand(2, 1, k, 1), groups=2)
     # colour: black..navy/purple
     base = _u(n, 0.01, 0.12, dev).view(n, 1)
     tint = torch.rand(n, 1, device=dev) < 0.2
     tintc = torch.stack([_u(n, 0, 0.08, dev), _u(n, 0, 0.08, dev), _u(n, 0.05, 0.22, dev)], 1)
     col = (base.expand(n, 3) + tint.float() * tintc).clamp(0, 1).view(n, 3, 1, 1)
-    return alpha.clamp(0, 1), col
+    alpha = alpha.clamp(0, 1)
+    return (alpha, col) if return_rope else (alpha[:, :1], col)
 
 
-def apply_net(clean, p_none=0.15, scale=None, noise=0.01):
-    """clean: (n,3,h,w) float 0..1 on device. Returns netted, alpha."""
+def apply_net(clean, p_none=0.15, scale=None, noise=0.01, keep_rope=False):
+    """clean: (n,3,h,w) float 0..1 on device. Returns netted, alpha (and, with keep_rope, the target that still contains the rope)."""
     n, _, h, w = clean.shape
-    a, col = render_net(n, h, w, clean.device, scale)
+    a, col = render_net(n, h, w, clean.device, scale, return_rope=keep_rope)
     none = (torch.rand(n, 1, 1, 1, device=clean.device) < p_none).float()
     a = a * (1 - none)
-    out = clean * (1 - a) + col * a
+    out = clean * (1 - a[:, :1]) + col * a[:, :1]
     if noise > 0:
         out = out + torch.randn_like(out) * noise * torch.rand(n, 1, 1, 1, device=clean.device)
+    if keep_rope: return out.clamp(0, 1), a[:, :1], clean * (1 - a[:, 1:]) + col * a[:, 1:]
     return out.clamp(0, 1), a

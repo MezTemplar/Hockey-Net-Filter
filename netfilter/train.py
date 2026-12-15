@@ -48,24 +48,33 @@ banks = os.environ.get('NF_BANK', '').split(',')  # '' = mixed bank, 'rope' = ro
 BANK = torch.from_numpy(np.concatenate([np.load(f'dataset/alpha_bank{"_" + b if b else ""}.npy') for b in banks])).to(dev)  # uint8 N,384,384
 FG = torch.from_numpy(np.concatenate([np.load(f'dataset/fg_bank{"_" + b if b else ""}.npy') for b in banks])).to(dev)  # uint8 N,384,384,3 (BGR)
 print('alpha bank', BANK.shape, flush=True)
+KEEP = bool(os.environ.get('NF_KEEP_ROPE'))  # train to remove the mesh but leave the thick top rope in place
+def rope_of(a, k=7):  # morphological opening: removes lines thinner than k px, keeps the rope
+    e = -F.max_pool2d(-a, k, 1, k // 2)
+    return F.max_pool2d(e, k, 1, k // 2)
+ROPEB = torch.cat([(rope_of(BANK[i:i+256].float().div(255).unsqueeze(1)) * 255).byte().squeeze(1) for i in range(0, BANK.shape[0], 256)]) if KEEP else None
 def real_alpha(n, h, w):
     idx = torch.randint(0, BANK.shape[0], (n,), device=dev)
-    a = torch.cat([BANK[idx].float().div(255).unsqueeze(1), FG[idx].flip(-1).permute(0, 3, 1, 2).float().div(255)], 1)
+    rb = ROPEB[idx].float().div(255).unsqueeze(1) if KEEP else BANK[idx].float().div(255).unsqueeze(1)
+    a = torch.cat([BANK[idx].float().div(255).unsqueeze(1), rb, FG[idx].flip(-1).permute(0, 3, 1, 2).float().div(255)], 1)
     th = torch.empty(n, device=dev).uniform_(-1.0, 1.0); sc = torch.empty(n, device=dev).uniform_(SMIN, 2.2); sx = sc * torch.exp(torch.randn(n, device=dev) * 0.2)
     flip = (torch.rand(n, device=dev) < 0.5).float() * 2 - 1
     c, s = torch.cos(th) / sx, torch.sin(th) / sc
     theta = torch.stack([torch.stack([c * flip, -s, torch.empty(n, device=dev).uniform_(-0.3, 0.3)], 1), torch.stack([s * flip, c, torch.empty(n, device=dev).uniform_(-0.3, 0.3)], 1)], 1)
     g = F.affine_grid(theta, (n, 1, h, w), align_corners=False)
     r = F.grid_sample(a, g, mode='bilinear', padding_mode='zeros', align_corners=False).clamp(0, 1)
-    return r[:, :1], r[:, 1:]
+    return r[:, :1], r[:, 1:2], r[:, 2:]
 def make_net(clean):
     n, _, h, w = clean.shape
-    net_s, a_s = apply_net(clean, p_none=0.1)
-    a_r, fg_r = real_alpha(n, h, w)
+    if KEEP: net_s, a_s, tgt_s = apply_net(clean, p_none=0.1, keep_rope=True)
+    else: net_s, a_s = apply_net(clean, p_none=0.1); tgt_s = clean
+    a_r, rope_r, fg_r = real_alpha(n, h, w)
     net_r = clean * (1 - a_r) + fg_r * a_r
     net_r = net_r + torch.randn_like(net_r) * 0.01 * torch.rand(n, 1, 1, 1, device=dev)
+    tgt_r = clean * (1 - rope_r) + fg_r * rope_r if KEEP else clean
     use_r = (torch.rand(n, 1, 1, 1, device=dev) < PREAL).float()
-    return (use_r * net_r + (1 - use_r) * net_s).clamp(0, 1), use_r * a_r + (1 - use_r) * a_s
+    a = use_r * a_r + (1 - use_r) * a_s
+    return (use_r * net_r + (1 - use_r) * net_s).clamp(0, 1), a, use_r * tgt_r + (1 - use_r) * tgt_s, None
 opt = torch.optim.AdamW(m.parameters(), LR, weight_decay=0)
 sched = torch.optim.lr_scheduler.OneCycleLR(opt, LR, total_steps=STEPS, pct_start=0.05)
 Path('ckpt').mkdir(exist_ok=True); Path('samples/train').mkdir(exist_ok=True, parents=True)
@@ -73,7 +82,7 @@ def grad(x): return torch.cat([(x[..., :, 1:] - x[..., :, :-1]).flatten(1), (x[.
 t0 = time.time()
 for step in range(1, STEPS + 1):
     clean = batch()
-    net, a = make_net(clean)
+    net, a, tgt, rope_a = make_net(clean)
     if GW > 0:
         gi = torch.randint(0, GAPI.shape[0], (GB,), device=dev); xr = GAPI[gi].float() / 255; mr = GAPM[gi].float().unsqueeze(1)
         if random.random() < 0.5: xr, mr = xr.flip(3), mr.flip(3)
@@ -84,8 +93,9 @@ for step in range(1, STEPS + 1):
     out = out.float()
     if GW > 0: out, out_r = out[:BS], out[BS:]
     w = 1 + 6 * F.max_pool2d(a, 5, 1, 2).clamp(0, 1) + RW * F.max_pool2d((a > 0.7).float(), 5, 1, 2)
-    l1 = ((out - clean).abs() * w).mean()
-    lg = (grad(out) - grad(clean)).abs().mean()
+    if KEEP: w = 1 + float(os.environ.get('NF_MESH_W', 6)) * F.max_pool2d(a, 5, 1, 2).clamp(0, 1)
+    l1 = ((out - tgt).abs() * w).mean()
+    lg = (grad(out) - grad(tgt)).abs().mean()
     loss = l1 + 0.5 * lg
     if GW > 0:
         gap_l = ((out_r - xr).abs() * mr).sum() / (mr.sum() * 3 + 1)

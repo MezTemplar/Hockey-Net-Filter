@@ -29,11 +29,12 @@ Camera / vMix  --NDI-->  [ netfilter.exe ]  --NDI-->  vMix input
 ```
 
 1. **Model.** A small fully convolutional U-Net (`NetRemoverV5` in `netfilter/model.py`, about 1.8 M parameters) predicts a residual that is added to the input frame. Most of the work happens at half resolution and below, which keeps it fast. Pixels with no net should come out unchanged. A fixed post-step (`Calibrated`) then trims any leftover over-brightening in the repainted ice, by comparing the output with the pixels the net doesn't touch. It is darken-only and costs almost nothing, because it runs inside the TensorRT engine at half resolution.
-2. **Near-side net only.** Only the netting in front of the camera is removed. The training data includes tiles from above the net, with ceiling beams, glass and posts, as examples that must come out unchanged. Too many of these made the model timid about the rope, so there are only a few hundred of them.
-3. **Training data.** There are no paired netted/clean frames for this camera, so they are generated:
+2. **Rope: keep or remove.** Two trained models are provided. `net_k2` (recommended) removes the mesh and leaves the thick top rope in place. The rope is the hardest part to repaint and repainting it causes visible distortion, while a clean rope line looks natural. `net_v12` removes the rope as well. It works in the static views but leaves distorted patches in wide or oblique shots. Both are built and run the same way.
+3. **Near-side net only.** Only the netting in front of the camera is removed. The training data includes tiles from above the net, with ceiling beams, glass and posts, as examples that must come out unchanged. Too many of these made the model timid about the rope, so there are only a few hundred of them.
+4. **Training data.** There are no paired netted/clean frames for this camera, so they are generated:
    - Net-free tiles are cut from real match footage (`tools/tile_scores.py`, `tools/clean_tiles.py`, `tools/far_tiles.py`).
    - A net layer is composited on top. Some layers are procedural nets (`netfilter/netsynth.py`: grid, perspective, blur, rope). The rest are real net transparency and colour maps estimated from netted frames in the footage (`tools/harvest_alpha.py`, `tools/rope.py`), randomly rotated, scaled and flipped.
-4. **Inference.** The model is exported to ONNX in FP16, built into a TensorRT engine, and run by a C++/CUDA application (`app/main.cu`). The colour conversion, resizing and format conversion all run on the GPU.
+5. **Inference.** The model is exported to ONNX in FP16, built into a TensorRT engine, and run by a C++/CUDA application (`app/main.cu`). The colour conversion, resizing and format conversion all run on the GPU.
 
 ## Requirements
 
@@ -64,10 +65,10 @@ python -m venv .venv
 .\.venv\Scripts\python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu130
 .\.venv\Scripts\python -m pip install numpy opencv-python-headless onnx onnxruntime
 
-.\.venv\Scripts\python -m netfilter.export_onnx ckpt\net_v12.pt 1080 1920 v5c
-.\.venv\Scripts\python -m netfilter.export_onnx ckpt\net_v12.pt 720 1280 v5c
-& "C:\Program Files\TensorRT\bin\trtexec.exe" --onnx=ckpt\net_v12_1080c.onnx --saveEngine=ckpt\net_v12_1080c.engine
-& "C:\Program Files\TensorRT\bin\trtexec.exe" --onnx=ckpt\net_v12_720c.onnx --saveEngine=ckpt\net_v12_720c.engine
+.\.venv\Scripts\python -m netfilter.export_onnx ckpt\net_k2.pt 1080 1920 v5c
+.\.venv\Scripts\python -m netfilter.export_onnx ckpt\net_k2.pt 720 1280 v5c
+& "C:\Program Files\TensorRT\bin\trtexec.exe" --onnx=ckpt\net_k2_1080c.onnx --saveEngine=ckpt\net_k2_1080c.engine
+& "C:\Program Files\TensorRT\bin\trtexec.exe" --onnx=ckpt\net_k2_720c.onnx --saveEngine=ckpt\net_k2_720c.engine
 ```
 
 TensorRT 11 only builds strongly typed networks, so the FP16 precision comes from the exported ONNX file. `export_onnx.py` already does this. The last argument selects the model: `v5c` is the current model with the brightness calibration, `v5` is the same without it, and `v4` is for the older `net_v4.pt`.
@@ -75,7 +76,7 @@ TensorRT 11 only builds strongly typed networks, so the FP16 precision comes fro
 ### 3. Run it
 
 ```powershell
-.\app\build\netfilter.exe ckpt\net_v12_1080c.engine "<input NDI source name>" NETFILTER_OUT [--late drop|pass|none] [--keep-top <rows>]
+.\app\build\netfilter.exe ckpt\net_k2_1080c.engine "<input NDI source name>" NETFILTER_OUT [--late drop|pass|none] [--keep-top <rows>]
 ```
 
 - The second argument is a substring of the NDI source name to connect to.
@@ -120,10 +121,17 @@ python tools/far_tiles.py                   # tiles above the rope -> dataset/fa
 $env:NF_BANK = 'rope'; $env:NF_TILES = 'dataset/clean_tiles.csv'; $env:NF_LR = 6e-4
 python -m netfilter.train 40000 net_v11
 
-# fine-tune, with numbered snapshots in ckpt/snap/
+# fine-tune, with numbered snapshots in ckpt/snap/ (this is net_v12, which removes the rope)
 $env:NF_SNAP = 1; $env:NF_TILES = 'dataset/clean_tiles5.csv'; $env:NF_LR = 1.5e-4
 python -m netfilter.train 10000 net_v12 ckpt/net_v11_mid.pt
 Remove-Item Env:NF_BANK, Env:NF_TILES, Env:NF_LR, Env:NF_SNAP
+
+# keep-rope model (net_k2): continue from net_v12, remove only the mesh
+$env:NF_KEEP_ROPE = 1; $env:NF_SNAP = 1; $env:NF_BANK = 'rope,'; $env:NF_TILES = 'dataset/clean_tiles5.csv'; $env:NF_LR = 3e-4
+python -m netfilter.train 15000 net_k1 ckpt/net_v12.pt   # I used the step-12000 snapshot from ckpt/snap/ as ckpt/net_k1.pt
+$env:NF_MESH_W = 14; $env:NF_SMIN = 0.3; $env:NF_PREAL = 0.5; $env:NF_LR = 2e-4
+python -m netfilter.train 15000 net_k2 ckpt/net_k1.pt
+Remove-Item Env:NF_KEEP_ROPE, Env:NF_SNAP, Env:NF_BANK, Env:NF_TILES, Env:NF_LR, Env:NF_MESH_W, Env:NF_SMIN, Env:NF_PREAL
 ```
 
 Run these in PowerShell from the repository root, with the virtual environment active (`.\.venv\Scripts\Activate.ps1`). `netfilter/train.py` writes a before/after image of a few real crops to `samples/train/` every 1,000 steps, and keeps a numbered copy of the weights in `ckpt/snap/` when `NF_SNAP=1`. Intermediate checkpoints differ a lot, so judge them with `tools/validate.py` (below) and pick the best one, not just the last. The `dataset/` folder is large and is excluded from git.
@@ -131,10 +139,10 @@ Run these in PowerShell from the repository root, with the virtual environment a
 ### Checking a model
 
 ```powershell
-python tools/validate.py ckpt/net_v12.pt v5 cal
+python tools/validate.py ckpt/net_k2.pt v5 cal
 ```
 
-This runs the model on two reported problem moments (`samples/report1/`, ignored by git, extracted from the first recording at 00:06:48:53 and 00:09:18:43) and prints three numbers: how much the net-free parts of the frame changed (collateral, should be under about 1), how much brighter the repainted ice is than the pixels the net never touched (bias, should be within about 1), and how many dark rope pixels are left (should be a tiny fraction). `net_v12` gives collateral 0.6/0.9, bias +1.0, and under 0.5% of rope pixels left.
+This runs the model on three reported problem moments (`samples/report1/`, ignored by git, extracted from the first recording at 00:06:48:53 and 00:09:18:43) and prints three numbers: how much the net-free parts of the frame changed (collateral, should be under about 1), how much brighter the repainted ice is than the pixels the net never touched (bias, should be within about 1), how much thin-line mesh energy is left under the rope, and how many dark rope pixels are left. For a keep-rope model like `net_k2` the rope count is expected to stay high and the mesh number is the one that matters. `net_k2` gives collateral 0.6-0.8, bias +1.2, and about 7% of the mesh energy left in the static view. `net_v12` leaves under 0.5% of the rope pixels.
 
 ## Repository layout
 
@@ -147,7 +155,7 @@ This runs the model on two reported problem moments (`samples/report1/`, ignored
 
 ## Current status
 
-Measured on an RTX 4090 Laptop GPU (Ryzen 9 7945HX), with `net_v12`:
+Measured on an RTX 4090 Laptop GPU (Ryzen 9 7945HX), with `net_v12` and `net_k2` (the same size, so the same speed). These are best-case numbers with the GPU not shared with other applications. When other programs were using the GPU, mean times were twice as long:
 
 | | Model + calibration (TensorRT, GPU idle otherwise) |
 | --- | --- |
@@ -156,11 +164,12 @@ Measured on an RTX 4090 Laptop GPU (Ryzen 9 7945HX), with `net_v12`:
 
 **Working**
 - The full live path runs at 1080p and 720p. Both engines are well inside the 16.7 ms budget for 60 fps when the GPU is running at full clocks.
-- The thin mesh and the top rope are removed in the common static view and in the two moments reported so far. Over 40 consecutive frames, under 1.5% of the rope pixels were left. Players, sticks, ceiling, scoreboard and glass are left alone.
+- With `net_k2`, the mesh is removed and the rope is left as a clean dark line, with no repainting distortion. With `net_v12`, the thin mesh and the top rope are removed in the common static view and in the first two moments reported. Over 40 consecutive frames, under 1.5% of the rope pixels were left. Players, sticks, ceiling, scoreboard and glass are left alone.
 - The repainted ice matches the brightness of the pixels the net never touched, to within about 1 level.
 - Late frames can be dropped, passed through, or never skipped (`--late`).
 
 **Not yet working**
+- **Mesh near the rope in oblique or sagging nets.** In the frame at 00:01:35:25 the strip of mesh within about 100 px under the rope is only partly removed. Lines there are curved and doubled by their shadows on the ice, which the training nets don't imitate well.
 - **Wide diagonal shots.** Some rope remains, and a thin vertical support cord in the net is sometimes left behind.
 - **Ice detail under the net.** Markings such as faceoff dots come out slightly smoothed.
 - **Frame rate in practice.** The model is fast, but live frame rates on the development laptop varied a lot. In the Windows Balanced power plan the GPU runs at low clocks (500-1000 MHz) between frames, and the filter took 11-16 ms per frame instead of 6 ms. NDI Studio Monitor windows attached to the streams also take CPU from the NDI encode and decode. I tried filling idle GPU time to hold the clocks up, but it didn't help and I removed it. A high-performance power plan (for example "Turbo") is the fix to try first. It hasn't been tested inside vMix on the target RTX A5000 studio PC.
