@@ -50,10 +50,10 @@ Camera / vMix  --NDI-->  [ netfilter.exe ]  --NDI-->  vMix input
 
 ```powershell
 cd app
-.uild.bat
+.\build.ps1
 ```
 
-This produces `app\build\netfilter.exe` and `app\build\ndi_test.exe` and copies the NDI and TensorRT DLLs next to them.
+This produces `app\build\netfilter.exe` and `app\build\ndi_test.exe` and copies the NDI and TensorRT DLLs next to them. `preview.ps1` needs PowerShell 7.4 or later, so that the video bytes pass unchanged between ffmpeg and `ndi_test.exe`.
 
 ### 2. Build a TensorRT engine from a trained model
 
@@ -92,10 +92,10 @@ TensorRT 11 only builds strongly typed networks, so the FP16 precision comes fro
 ### Previewing a recording
 
 ```powershell
-.\app\preview.bat "C:\path\to\recording.avi" 300 --timestamp
+.\app\preview.ps1 "C:\path\to\recording.avi" 300 -Timestamp
 ```
 
-This streams the recording as the NDI source `NETIN`. The start time in seconds (here 300) and `--timestamp` are both optional. With `--timestamp`, a small yellow counter in the top centre of every frame shows the recording's file name and the position as `HH:MM:SS:FF`, where FF is the frame within the second. Run `netfilter.exe` against `NETIN` with `--keep-top 60`, then open NDI Studio Monitor and pick `NETOUT` for the filtered feed and `NETIN` for the original. Both show the same counter, so you can quote exact moments when reporting issues.
+This streams the recording as the NDI source `NETIN`. The start time in seconds (here 300) and `-Timestamp` are both optional. With `-Timestamp`, a small yellow counter in the top centre of every frame shows the recording's file name and the position as `HH:MM:SS:FF`, where FF is the frame within the second. Run `netfilter.exe` against `NETIN` with `--keep-top 60`, then open NDI Studio Monitor and pick `NETOUT` for the filtered feed and `NETIN` for the original. Both show the same counter, so you can quote exact moments when reporting issues.
 
 Other test tools: `ndi_test.exe send <raw_bgra_file> <name>` loops a raw 1080p BGRA file as an NDI source, and `ndi_test.exe grab <name> <out.raw> <count>` saves frames from an NDI source.
 
