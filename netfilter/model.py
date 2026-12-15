@@ -52,3 +52,36 @@ class NetRemoverV5(nn.Module):
         x3 = x[:, :3]
         r = r1 + self.refine(torch.cat([x3, r1], 1))
         return cur + r[:, :, :H, :W]
+
+
+def _sep_max(x, k):
+    return F.max_pool2d(F.max_pool2d(x, (1, k), 1, (0, k // 2)), (k, 1), 1, (k // 2, 0))
+
+def _sep_avg(x, k):
+    return F.avg_pool2d(F.avg_pool2d(x, (1, k), 1, (0, k // 2), count_include_pad=False), (k, 1), 1, (k // 2, 0), count_include_pad=False)
+
+
+class Calibrated(nn.Module):
+    """Wraps a net-removal model with a darken-only low-frequency correction.
+    Reference brightness comes from pixels away from any thin dark line in the *input* (the net does not change them);
+    where the model's output is locally brighter than that reference, it is pulled back. Gated to regions the model changed.
+    Line detection runs at full resolution; the smooth correction is computed at half resolution."""
+    def __init__(self, base, thr=10 / 255., win=11, gate_win=15, gate_k=40.0, strength=1.5, smooth=7, dark=0.12):
+        super().__init__()
+        self.base, self.thr, self.win, self.gate_win, self.gate_k, self.strength, self.smooth, self.dark = base, thr, win, gate_win, gate_k, strength, smooth, dark
+    def forward(self, x):
+        out = self.base(x)
+        y = x.mean(1, keepdim=True)
+        clo = -_sep_max(-_sep_max(y, 5), 5)
+        G = 1 - _sep_max(((clo - y) > self.thr).to(x.dtype), 5)
+        d = (out - x).abs().mean(1, keepdim=True)
+        h = lambda t: F.avg_pool2d(t, 2)
+        y2 = _sep_avg(h(y), 5); clo2 = -_sep_max(-_sep_max(y2, 17), 17)
+        keep = 1 - _sep_max(((clo2 - y2) > self.dark).to(x.dtype), 5)   # exclude thick dark structures (rope, players) from the reference
+        G2, xG2, out2, d2 = h(G) * keep, h(x * G) * keep, h(out), h(d)
+        den = _sep_avg(G2, self.win); ref = _sep_avg(xG2, self.win) / den.clamp(min=1e-3); lf = _sep_avg(out2, self.win)
+        gate = (_sep_avg(d2, self.gate_win) * self.gate_k).clamp(0, 1)
+        delta = (ref - lf).clamp(max=0) * ((den - 0.05) / 0.15).clamp(0, 1) * gate
+        delta = _sep_avg(delta, self.smooth)
+        delta = F.interpolate(delta, scale_factor=2, mode='bilinear', align_corners=False)
+        return (out + self.strength * delta).clamp(0, 1)

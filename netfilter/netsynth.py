@@ -17,7 +17,7 @@ def render_net(n, h, w, dev='cuda', scale=None, p_none=0.15):
     scale: optional (n,) tensor ~ zoom factor (1.0 = line spacing ~25px)."""
     ys = torch.arange(h, device=dev).float().view(1, h, 1).expand(n, h, w)
     xs = torch.arange(w, device=dev).float().view(1, 1, w).expand(n, h, w)
-    zs = scale if scale is not None else _u(n, 0.6, 1.8, dev)
+    zs = scale if scale is not None else _u(n, 0.35, 1.8, dev)
     zs = zs.view(n, 1, 1)
 
     # boundary (rope centre line): signed distance db >0 inside net

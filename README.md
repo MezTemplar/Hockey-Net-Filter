@@ -28,8 +28,8 @@ Camera / vMix  --NDI-->  [ netfilter.exe ]  --NDI-->  vMix input
                          NDI send (UYVY)
 ```
 
-1. **Model.** A small fully convolutional U-Net (`NetRemoverV5` in `netfilter/model.py`, about 1.8 M parameters) predicts a residual that is added to the input frame. Most of the work happens at half resolution and below, which keeps it fast. Pixels with no net should come out unchanged.
-2. **Near-side net only.** Only the netting in front of the camera is removed. The training data includes many tiles from above the net, with ceiling beams, glass, posts and far-side netting, as examples that must come out unchanged.
+1. **Model.** A small fully convolutional U-Net (`NetRemoverV5` in `netfilter/model.py`, about 1.8 M parameters) predicts a residual that is added to the input frame. Most of the work happens at half resolution and below, which keeps it fast. Pixels with no net should come out unchanged. A fixed post-step (`Calibrated`) then trims any leftover over-brightening in the repainted ice, by comparing the output with the pixels the net doesn't touch. It is darken-only and costs almost nothing, because it runs inside the TensorRT engine at half resolution.
+2. **Near-side net only.** Only the netting in front of the camera is removed. The training data includes tiles from above the net, with ceiling beams, glass and posts, as examples that must come out unchanged. Too many of these made the model timid about the rope, so there are only a few hundred of them.
 3. **Training data.** There are no paired netted/clean frames for this camera, so they are generated:
    - Net-free tiles are cut from real match footage (`tools/tile_scores.py`, `tools/clean_tiles.py`, `tools/far_tiles.py`).
    - A net layer is composited on top. Some layers are procedural nets (`netfilter/netsynth.py`: grid, perspective, blur, rope). The rest are real net transparency and colour maps estimated from netted frames in the footage (`tools/harvest_alpha.py`, `tools/rope.py`), randomly rotated, scaled and flipped.
@@ -64,18 +64,18 @@ python -m venv .venv
 .venv\Scripts\python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu130
 .venv\Scripts\python -m pip install numpy opencv-python-headless onnx onnxruntime
 
-.venv\Scripts\python -m netfilter.export_onnx ckpt\net_v6.pt 1080 1920 v5
-.venv\Scripts\python -m netfilter.export_onnx ckpt\net_v6.pt 720 1280 v5
-"C:\Program Files\TensorRT\bin\trtexec.exe" --onnx=ckpt\net_v6_1080.onnx --saveEngine=ckpt\net_v6_1080.engine
-"C:\Program Files\TensorRT\bin\trtexec.exe" --onnx=ckpt\net_v6_720.onnx --saveEngine=ckpt\net_v6_720.engine
+.venv\Scripts\python -m netfilter.export_onnx ckpt\net_v12.pt 1080 1920 v5c
+.venv\Scripts\python -m netfilter.export_onnx ckpt\net_v12.pt 720 1280 v5c
+"C:\Program Files\TensorRT\bin\trtexec.exe" --onnx=ckpt\net_v12_1080c.onnx --saveEngine=ckpt\net_v12_1080c.engine
+"C:\Program Files\TensorRT\bin\trtexec.exe" --onnx=ckpt\net_v12_720c.onnx --saveEngine=ckpt\net_v12_720c.engine
 ```
 
-TensorRT 11 only builds strongly typed networks, so the FP16 precision comes from the exported ONNX file. `export_onnx.py` already does this. The last argument selects the model class: `v5` for `net_v5.pt` and `net_v6.pt`, `v4` for older checkpoints.
+TensorRT 11 only builds strongly typed networks, so the FP16 precision comes from the exported ONNX file. `export_onnx.py` already does this. The last argument selects the model: `v5c` is the current model with the brightness calibration, `v5` is the same without it, and `v4` is for the older `net_v4.pt`.
 
 ### 3. Run it
 
 ```bat
-app\build\netfilter.exe ckpt\net_v6_1080.engine "<input NDI source name>" NETFILTER_OUT [--late drop|pass|none] [--keep-top <rows>]
+app\build\netfilter.exe ckpt\net_v12_1080c.engine "<input NDI source name>" NETFILTER_OUT [--late drop|pass|none] [--keep-top <rows>]
 ```
 
 - The second argument is a substring of the NDI source name to connect to.
@@ -112,13 +112,22 @@ python tools/classify_net.py                # per-frame net score -> dataset/net
 python tools/tile_scores.py                 # per-tile net score
 python tools/clean_tiles.py                 # net-free tiles -> dataset/clean_tiles.csv
 python tools/harvest_alpha.py               # real net alpha + colour maps -> dataset/alpha_bank.npy, fg_bank.npy
-python tools/far_tiles.py                   # tiles above the rope, incl. far-side net -> dataset/far_candidates.csv
-python tools/build_tiles2.py                # combined training tile list
-python -m netfilter.train 40000 net_v5      # trains, saves ckpt/net_v5.pt (EMA weights)
-NF_CROP=480 NF_BS=8 NF_ROPE_W=14 NF_PREAL=0.75 NF_SMIN=0.45 NF_LR=3e-4 python -m netfilter.train 25000 net_v6 ckpt/net_v5.pt   # fine-tune
+NF_ROPE_ONLY=1 python tools/harvest_alpha.py   # rope-containing real nets -> dataset/alpha_bank_rope.npy, fg_bank_rope.npy
+python tools/far_tiles.py                   # tiles above the rope -> dataset/far_candidates.csv
+# (dataset/clean_tiles5.csv = clean_tiles.csv plus 1,200 random far_candidates rows)
+NF_BANK=rope NF_TILES=dataset/clean_tiles.csv NF_LR=6e-4 python -m netfilter.train 40000 net_v11          # from scratch
+NF_SNAP=1 NF_BANK=rope NF_TILES=dataset/clean_tiles5.csv NF_LR=1.5e-4 python -m netfilter.train 10000 net_v12 ckpt/net_v11_mid.pt   # fine-tune, snapshots in ckpt/snap/
 ```
 
-Run these from the repository root with the virtual environment active. `netfilter/train.py` writes a before/after image of a few real crops to `samples/train/` every 1,000 steps, which is the best way to judge progress. The `dataset/` folder is large and is excluded from git.
+Run these from the repository root with the virtual environment active. `netfilter/train.py` writes a before/after image of a few real crops to `samples/train/` every 1,000 steps, and keeps a numbered copy of the weights in `ckpt/snap/` when `NF_SNAP=1`. Intermediate checkpoints differ a lot, so judge them with `tools/validate.py` (below) and pick the best one, not just the last. The `dataset/` folder is large and is excluded from git.
+
+### Checking a model
+
+```bash
+python tools/validate.py ckpt/net_v12.pt v5 cal
+```
+
+This runs the model on two reported problem moments (`samples/report1/`, ignored by git, extracted from the first recording at 00:06:48:53 and 00:09:18:43) and prints three numbers: how much the net-free parts of the frame changed (collateral, should be under about 1), how much brighter the repainted ice is than the pixels the net never touched (bias, should be within about 1), and how many dark rope pixels are left (should be a tiny fraction). `net_v12` gives collateral 0.6/0.9, bias +1.0, and under 0.5% of rope pixels left.
 
 ## Repository layout
 
@@ -131,26 +140,28 @@ Run these from the repository root with the virtual environment active. `netfilt
 
 ## Current status
 
-Measured on an RTX 4090 Laptop GPU (Ryzen 9 7945HX), with `net_v6`:
+Measured on an RTX 4090 Laptop GPU (Ryzen 9 7945HX), with `net_v12`:
 
-| | Model only (TensorRT) | Whole app, GPU + copies |
-| --- | --- | --- |
-| 1080p | 5.7 ms | 6-8 ms per frame |
-| 720p | 2.2 ms | 5.5 ms per frame |
+| | Model + calibration (TensorRT, GPU idle otherwise) |
+| --- | --- |
+| 1080p | 6.4 ms |
+| 720p | 2.6 ms |
 
 **Working**
-- The full live path runs at 1080p60 and at 720p60, with the filter using about 8 ms per frame or less. That leaves headroom for a slower GPU.
-- The thin mesh is removed cleanly on real footage, with only a faint residual grid. Players and sticks look intact in the samples, and ceiling, glass and far-side structures are left alone.
+- The full live path runs at 1080p and 720p. Both engines are well inside the 16.7 ms budget for 60 fps when the GPU is running at full clocks.
+- The thin mesh and the top rope are removed in the common static view and in the two moments reported so far. Over 40 consecutive frames, under 1.5% of the rope pixels were left. Players, sticks, ceiling, scoreboard and glass are left alone.
+- The repainted ice matches the brightness of the pixels the net never touched, to within about 1 level.
 - Late frames can be dropped, passed through, or never skipped (`--late`).
 
 **Not yet working**
-- **The top rope.** It is mostly removed in the common static view, but dashed fragments remain in wide, diagonal shots. Real examples of diagonal ropes are still scarce in the training set.
-- **Ice detail under the rope.** Markings under the net, such as a faceoff dot, come out slightly smoothed.
-- **Loopback frame rate.** In single-laptop loopback tests, ffmpeg, the NDI sender, the filter and two NDI streams all ran 1080p60 on one machine. The input rate varied from 43 to 60 fps depending on the clip. The filter itself stayed near 8 ms per frame in every run, so this looks like a limit of the test chain. It hasn't been tested inside vMix on the target studio PC.
+- **Wide diagonal shots.** Some rope remains, and a thin vertical support cord in the net is sometimes left behind.
+- **Ice detail under the net.** Markings such as faceoff dots come out slightly smoothed.
+- **Frame rate in practice.** The model is fast, but live frame rates on the development laptop varied a lot. In the Windows Balanced power plan the GPU runs at low clocks (500-1000 MHz) between frames, and the filter took 11-16 ms per frame instead of 6 ms. NDI Studio Monitor windows attached to the streams also take CPU from the NDI encode and decode. I tried filling idle GPU time to hold the clocks up, but it didn't help and I removed it. A high-performance power plan (for example "Turbo") is the fix to try first. It hasn't been tested inside vMix on the target RTX A5000 studio PC.
+- **One unexplained frame.** A single live capture showed the rope still present, but I couldn't reproduce it. The engine output matched the PyTorch model to within 0.4 levels on the same input.
 - **Single frame only.** The model doesn't use neighbouring frames yet, so it can't use the net's movement across the scene as the camera pans.
 
 **Planned**
-1. Add many more rope examples: more real ropes, especially diagonal ones, and more realistic procedural ropes.
+1. Add more real examples of wide, diagonal ropes and vertical cords.
 2. Add a temporal version that takes the previous frame as input.
 3. Test inside vMix on the RTX A5000 studio PC and tune from there.
 

@@ -1,4 +1,5 @@
-import cv2, numpy as np, csv, sys
+import cv2, numpy as np, csv, sys, os
+ROPE_ONLY = bool(os.environ.get('NF_ROPE_ONLY'))
 from concurrent.futures import ThreadPoolExecutor
 sys.path.insert(0, 'tools')
 from rope import rope_alpha
@@ -20,7 +21,7 @@ def harvest(p):
     for y in range(0, 1080 - 383, 192):
         for x in range(0, 1920 - 383, 192):
             ap = a[y:y+384, x:x+384]; ok = ice_ok[y:y+384, x:x+384].mean()
-            if ok > 0.97 and ((ap.mean() > 0.06 and (ar[y:y+384, x:x+384] > 0.5).mean() > 0.02) or ap.mean() > 0.12): out.append((p, x, y, float(ap.mean()), float(ok)))
+            if ok > 0.97 and ((ap.mean() > 0.06 and (ar[y:y+384, x:x+384] > 0.5).mean() > 0.02) or (ap.mean() > 0.12 and not ROPE_ONLY)): out.append((p, x, y, float(ap.mean()), float(ok)))
     return out, (a * 255).astype(np.uint8), F
 if __name__ == '__main__':
     sc = {}
@@ -28,14 +29,14 @@ if __name__ == '__main__':
         f = r['file'].replace(chr(92), '/')
         if '/raw/' in f and float(r['score']) > 0.02: sc[f] = float(r['score'])
     files = sorted(sc)
-    files = [f for f in files if not (0.105 <= sc[f] <= 0.113) or hash(f) % 8 == 0]  # thin out the static idle view
+    if not ROPE_ONLY: files = [f for f in files if not (0.105 <= sc[f] <= 0.113) or hash(f) % 8 == 0]  # thin out the static idle view
     print(len(files), 'candidate frames', flush=True)
     rows = []; bank = []; fbank = []
     with ThreadPoolExecutor(6) as ex:
         for out, a, F in ex.map(harvest, files):
             for (p, x, y, m, ok) in out:
                 rows.append((p, x, y, m, ok)); bank.append(a[y:y+384, x:x+384]); fbank.append(F[y:y+384, x:x+384])
-    np.save('dataset/alpha_bank.npy', np.stack(bank)); np.save('dataset/fg_bank.npy', np.stack(fbank)); print(len(bank), 'alpha patches')
+    sfx = '_rope' if ROPE_ONLY else ''; np.save(f'dataset/alpha_bank{sfx}.npy', np.stack(bank)); np.save(f'dataset/fg_bank{sfx}.npy', np.stack(fbank)); print(len(bank), 'alpha patches')
     import random; random.seed(1)
     sel = random.sample(range(len(bank)), 24)
     tiles = [cv2.cvtColor(bank[i], cv2.COLOR_GRAY2BGR) for i in sel]

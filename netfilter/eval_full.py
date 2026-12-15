@@ -1,7 +1,10 @@
 import torch, cv2, numpy as np, sys
-from netfilter.model import NetRemoverV5
+from netfilter.model import NetRemoverV5, Calibrated
+# usage: python -m netfilter.eval_full <ckpt.pt> <frame>... <out.jpg>   (set NF_CAL=1 to apply the brightness calibration)
+import os
 ck = sys.argv[1]; files = sys.argv[2:-1]; out = sys.argv[-1]
 m = NetRemoverV5().cuda().eval(); m.load_state_dict(torch.load(ck))
+if os.environ.get('NF_CAL'): m = Calibrated(m).cuda().eval()
 rows = []
 for f in files:
     im = cv2.imread(f)[:, :, ::-1].copy(); t = torch.from_numpy(im).float().div(255).permute(2, 0, 1)[None].cuda()

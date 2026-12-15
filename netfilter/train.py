@@ -10,7 +10,8 @@ INIT = sys.argv[3] if len(sys.argv) > 3 else None
 import os
 BS, CROP = int(os.environ.get('NF_BS', 12)), int(os.environ.get('NF_CROP', 384))
 RW = float(os.environ.get('NF_ROPE_W', 6)); PREAL = float(os.environ.get('NF_PREAL', 0.6)); SMIN = float(os.environ.get('NF_SMIN', 0.6)); LR = float(os.environ.get('NF_LR', 6e-4))
-rows = list(csv.DictReader(open('dataset/clean_tiles2.csv')))
+GW = float(os.environ.get('NF_GAP_W', 0)); LFW = float(os.environ.get('NF_LF_W', 0)); GB = int(os.environ.get('NF_GAP_BS', 4))
+rows = list(csv.DictReader(open(os.environ.get('NF_TILES', 'dataset/clean_tiles2.csv'))))
 cache = {}
 tiles = []
 for r in rows:
@@ -30,8 +31,8 @@ def batch():
     x = (x * torch.empty(BS, 1, 1, 1, device=dev).uniform_(0.8, 1.15)).clamp(0, 1)
     return x
 real = []
-for n, (y0, x0) in {'a_900': (600, 500), 'a_60': (720, 0), 'a_300': (620, 1100), 'a_600': (600, 200), 'a_300t': (0, 1100)}.items():
-    im = cv2.imread(f'samples/{n[:5]}.png')[y0:y0+360, x0:x0+640, ::-1].copy()
+for path, (y0, x0) in [('samples/a_900.png', (600, 500)), ('samples/a_60.png', (720, 0)), ('samples/a_300.png', (620, 1100)), ('samples/report1/r1_raw.png', (300, 1280)), ('samples/report1/r2_raw.png', (600, 900))]:
+    im = cv2.imread(path)[y0:y0+288, x0:x0+512, ::-1].copy()
     real.append(torch.from_numpy(im).permute(2, 0, 1).float().div(255))
 real = torch.stack(real).to(dev)
 m = NetRemoverV5().to(dev)
@@ -39,8 +40,13 @@ if INIT: m.load_state_dict(torch.load(INIT)); print('init from', INIT)
 m = m.to(memory_format=torch.channels_last)
 ema = copy.deepcopy(m).eval()
 for p_ in ema.parameters(): p_.requires_grad_(False)
-BANK = torch.from_numpy(np.load('dataset/alpha_bank.npy')).to(dev)  # uint8 N,384,384
-FG = torch.from_numpy(np.load('dataset/fg_bank.npy')).to(dev)  # uint8 N,384,384,3 (BGR)
+if GW > 0:
+    assert CROP == 384, 'gap loss needs NF_CROP=384'
+    GAPI = torch.from_numpy(np.load('dataset/gap_img.npy')).to(dev).permute(0, 3, 1, 2).contiguous(); GAPM = torch.from_numpy(np.load('dataset/gap_mask.npy')).to(dev)
+    print('gap tiles', GAPI.shape, flush=True)
+banks = os.environ.get('NF_BANK', '').split(',')  # '' = mixed bank, 'rope' = rope-containing patches only
+BANK = torch.from_numpy(np.concatenate([np.load(f'dataset/alpha_bank{"_" + b if b else ""}.npy') for b in banks])).to(dev)  # uint8 N,384,384
+FG = torch.from_numpy(np.concatenate([np.load(f'dataset/fg_bank{"_" + b if b else ""}.npy') for b in banks])).to(dev)  # uint8 N,384,384,3 (BGR)
 print('alpha bank', BANK.shape, flush=True)
 def real_alpha(n, h, w):
     idx = torch.randint(0, BANK.shape[0], (n,), device=dev)
@@ -68,19 +74,31 @@ t0 = time.time()
 for step in range(1, STEPS + 1):
     clean = batch()
     net, a = make_net(clean)
+    if GW > 0:
+        gi = torch.randint(0, GAPI.shape[0], (GB,), device=dev); xr = GAPI[gi].float() / 255; mr = GAPM[gi].float().unsqueeze(1)
+        if random.random() < 0.5: xr, mr = xr.flip(3), mr.flip(3)
+        net_in = torch.cat([net, xr])
+    else: net_in = net
     with torch.autocast('cuda', dtype=torch.bfloat16):
-        out = m(net.contiguous(memory_format=torch.channels_last))
+        out = m(net_in.contiguous(memory_format=torch.channels_last))
     out = out.float()
+    if GW > 0: out, out_r = out[:BS], out[BS:]
     w = 1 + 6 * F.max_pool2d(a, 5, 1, 2).clamp(0, 1) + RW * F.max_pool2d((a > 0.7).float(), 5, 1, 2)
     l1 = ((out - clean).abs() * w).mean()
     lg = (grad(out) - grad(clean)).abs().mean()
     loss = l1 + 0.5 * lg
+    if GW > 0:
+        gap_l = ((out_r - xr).abs() * mr).sum() / (mr.sum() * 3 + 1)
+        den = F.avg_pool2d(mr, 15, 1, 7); ref = F.avg_pool2d(xr * mr, 15, 1, 7) / den.clamp(min=1e-3); valid = (den > 0.1).float()
+        lf_l = ((F.avg_pool2d(out_r, 15, 1, 7) - ref).abs() * valid).sum() / (valid.sum() * 3 + 1)
+        loss = loss + GW * gap_l + LFW * lf_l
     opt.zero_grad(set_to_none=True); loss.backward(); torch.nn.utils.clip_grad_norm_(m.parameters(), 1.0); opt.step(); sched.step()
     with torch.no_grad():
         for pe, pm in zip(ema.parameters(), m.parameters()): pe.lerp_(pm, 1 - 0.999)
-    if step % 100 == 0: print(step, f'{loss.item():.4f}', f'{time.time()-t0:.0f}s', flush=True)
+    if step % 100 == 0: print(step, f'{loss.item():.4f}', f'gap {gap_l.item() if GW > 0 else 0:.4f} lf {lf_l.item() if GW > 0 else 0:.4f}', f'{time.time()-t0:.0f}s', flush=True)
     if step % 1000 == 0 or step == STEPS:
         torch.save(ema.state_dict(), f'ckpt/{NAME}.pt')
+        if os.environ.get('NF_SNAP'): Path('ckpt/snap').mkdir(exist_ok=True); torch.save(ema.state_dict(), f'ckpt/snap/{NAME}_{step:06d}.pt')
         with torch.no_grad(), torch.autocast('cuda', dtype=torch.bfloat16):
             o = ema(real).float().clamp(0, 1)
         g = torch.cat([torch.cat(list(real), 2), torch.cat(list(o), 2)], 1).permute(1, 2, 0).cpu().numpy()
