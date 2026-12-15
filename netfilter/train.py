@@ -1,6 +1,7 @@
 import torch, cv2, csv, time, random, sys, numpy as np, torch.nn.functional as F
 from pathlib import Path
-from netfilter.netsynth import apply_net
+from netfilter.netsynth import apply_net, apply_net3d, motion_blur_kernel, motion_blur
+import math
 from netfilter.model import NetRemover, NetRemoverV5
 import copy
 dev = 'cuda'
@@ -31,7 +32,7 @@ def batch():
     x = (x * torch.empty(BS, 1, 1, 1, device=dev).uniform_(0.8, 1.15)).clamp(0, 1)
     return x
 real = []
-for path, (y0, x0) in [('samples/a_900.png', (600, 500)), ('samples/a_60.png', (720, 0)), ('samples/a_300.png', (620, 1100)), ('samples/report1/r1_raw.png', (300, 1280)), ('samples/report1/r2_raw.png', (600, 900))]:
+for path, (y0, x0) in [('samples/a_900.png', (600, 500)), ('samples/a_60.png', (720, 0)), ('samples/a_300.png', (620, 1100)), ('samples/report1/r1_raw.png', (300, 1280)), ('samples/report1/r2_raw.png', (600, 900)), ('samples/report1/r8_raw.png', (560, 100)), ('samples/report1/r10_raw.png', (600, 300))]:
     im = cv2.imread(path)[y0:y0+288, x0:x0+512, ::-1].copy()
     real.append(torch.from_numpy(im).permute(2, 0, 1).float().div(255))
 real = torch.stack(real).to(dev)
@@ -48,6 +49,7 @@ banks = os.environ.get('NF_BANK', '').split(',')  # '' = mixed bank, 'rope' = ro
 BANK = torch.from_numpy(np.concatenate([np.load(f'dataset/alpha_bank{"_" + b if b else ""}.npy') for b in banks])).to(dev)  # uint8 N,384,384
 FG = torch.from_numpy(np.concatenate([np.load(f'dataset/fg_bank{"_" + b if b else ""}.npy') for b in banks])).to(dev)  # uint8 N,384,384,3 (BGR)
 print('alpha bank', BANK.shape, flush=True)
+P3D = float(os.environ.get('NF_P3D', 0)); PMB = float(os.environ.get('NF_PMB', 0))  # share of perspective-net samples / motion-blurred batches
 KEEP = bool(os.environ.get('NF_KEEP_ROPE'))  # train to remove the mesh but leave the thick top rope in place
 def rope_of(a, k=7):  # morphological opening: removes lines thinner than k px, keeps the rope
     e = -F.max_pool2d(-a, k, 1, k // 2)
@@ -68,6 +70,9 @@ def make_net(clean):
     n, _, h, w = clean.shape
     if KEEP: net_s, a_s, tgt_s = apply_net(clean, p_none=0.1, keep_rope=True)
     else: net_s, a_s = apply_net(clean, p_none=0.1); tgt_s = clean
+    if P3D > 0:
+        n3, a3, t3 = apply_net3d(clean, keep_rope=KEEP); sel = (torch.rand(n, 1, 1, 1, device=dev) < P3D).float()
+        net_s, a_s, tgt_s = sel * n3 + (1 - sel) * net_s, sel * a3 + (1 - sel) * a_s, sel * t3 + (1 - sel) * tgt_s
     a_r, rope_r, fg_r = real_alpha(n, h, w)
     net_r = clean * (1 - a_r) + fg_r * a_r
     net_r = net_r + torch.randn_like(net_r) * 0.01 * torch.rand(n, 1, 1, 1, device=dev)
@@ -83,6 +88,8 @@ t0 = time.time()
 for step in range(1, STEPS + 1):
     clean = batch()
     net, a, tgt, rope_a = make_net(clean)
+    if PMB > 0 and random.random() < PMB:  # camera motion smears the whole image, net included, so blur input and target alike
+        mk = motion_blur_kernel(random.uniform(3, 25), random.uniform(0, math.pi), dev); net, tgt = motion_blur(net, mk), motion_blur(tgt, mk)
     if GW > 0:
         gi = torch.randint(0, GAPI.shape[0], (GB,), device=dev); xr = GAPI[gi].float() / 255; mr = GAPM[gi].float().unsqueeze(1)
         if random.random() < 0.5: xr, mr = xr.flip(3), mr.flip(3)

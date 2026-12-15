@@ -29,7 +29,7 @@ Camera / vMix  --NDI-->  [ netfilter.exe ]  --NDI-->  vMix input
 ```
 
 1. **Model.** A small fully convolutional U-Net (`NetRemoverV5` in `netfilter/model.py`, about 1.8 M parameters) predicts a residual that is added to the input frame. Most of the work happens at half resolution and below, which keeps it fast. Pixels with no net should come out unchanged. A fixed post-step (`Calibrated`) then trims any leftover over-brightening in the repainted ice, by comparing the output with the pixels the net doesn't touch. It is darken-only and costs almost nothing, because it runs inside the TensorRT engine at half resolution.
-2. **Rope: keep or remove.** Two trained models are provided. `net_k2` (recommended) removes the mesh and leaves the thick top rope in place. The rope is the hardest part to repaint and repainting it causes visible distortion, while a clean rope line looks natural. `net_v12` removes the rope as well. It works in the static views but leaves distorted patches in wide or oblique shots. Both are built and run the same way.
+2. **Rope: keep or remove.** Three trained models are provided. `net_k3` (recommended) and `net_k2` remove the mesh and leave the thick top rope in place. `net_k3` was also trained on perspective nets and motion blur, so it copes better with the big, oblique, sagging nets, but it can leave a faint mottled texture in repainted ice. `net_k2` is cleaner on the ice but leaves more net in those views. The rope is the hardest part to repaint and repainting it causes visible distortion, while a clean rope line looks natural. `net_v12` removes the rope as well. It works in the static views but leaves distorted patches in wide or oblique shots. Both are built and run the same way.
 3. **Near-side net only.** Only the netting in front of the camera is removed. The training data includes tiles from above the net, with ceiling beams, glass and posts, as examples that must come out unchanged. Too many of these made the model timid about the rope, so there are only a few hundred of them.
 4. **Training data.** There are no paired netted/clean frames for this camera, so they are generated:
    - Net-free tiles are cut from real match footage (`tools/tile_scores.py`, `tools/clean_tiles.py`, `tools/far_tiles.py`).
@@ -65,10 +65,10 @@ python -m venv .venv
 .\.venv\Scripts\python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu130
 .\.venv\Scripts\python -m pip install numpy opencv-python-headless onnx onnxruntime
 
-.\.venv\Scripts\python -m netfilter.export_onnx ckpt\net_k2.pt 1080 1920 v5c
-.\.venv\Scripts\python -m netfilter.export_onnx ckpt\net_k2.pt 720 1280 v5c
-& "C:\Program Files\TensorRT\bin\trtexec.exe" --onnx=ckpt\net_k2_1080c.onnx --saveEngine=ckpt\net_k2_1080c.engine
-& "C:\Program Files\TensorRT\bin\trtexec.exe" --onnx=ckpt\net_k2_720c.onnx --saveEngine=ckpt\net_k2_720c.engine
+.\.venv\Scripts\python -m netfilter.export_onnx ckpt\net_k3.pt 1080 1920 v5c
+.\.venv\Scripts\python -m netfilter.export_onnx ckpt\net_k3.pt 720 1280 v5c
+& "C:\Program Files\TensorRT\bin\trtexec.exe" --onnx=ckpt\net_k3_1080c.onnx --saveEngine=ckpt\net_k3_1080c.engine
+& "C:\Program Files\TensorRT\bin\trtexec.exe" --onnx=ckpt\net_k3_720c.onnx --saveEngine=ckpt\net_k3_720c.engine
 ```
 
 TensorRT 11 only builds strongly typed networks, so the FP16 precision comes from the exported ONNX file. `export_onnx.py` already does this. The last argument selects the model: `v5c` is the current model with the brightness calibration, `v5` is the same without it, and `v4` is for the older `net_v4.pt`.
@@ -76,7 +76,7 @@ TensorRT 11 only builds strongly typed networks, so the FP16 precision comes fro
 ### 3. Run it
 
 ```powershell
-.\app\build\netfilter.exe ckpt\net_k2_1080c.engine "<input NDI source name>" NETFILTER_OUT [--late drop|pass|none] [--keep-top <rows>]
+.\app\build\netfilter.exe ckpt\net_k3_1080c.engine "<input NDI source name>" NETFILTER_OUT [--late drop|pass|none] [--keep-top <rows>]
 ```
 
 - The second argument is a substring of the NDI source name to connect to.
@@ -126,12 +126,16 @@ $env:NF_SNAP = 1; $env:NF_TILES = 'dataset/clean_tiles5.csv'; $env:NF_LR = 1.5e-
 python -m netfilter.train 10000 net_v12 ckpt/net_v11_mid.pt
 Remove-Item Env:NF_BANK, Env:NF_TILES, Env:NF_LR, Env:NF_SNAP
 
-# keep-rope model (net_k2): continue from net_v12, remove only the mesh
+# keep-rope models: continue from net_v12 and remove only the mesh
 $env:NF_KEEP_ROPE = 1; $env:NF_SNAP = 1; $env:NF_BANK = 'rope,'; $env:NF_TILES = 'dataset/clean_tiles5.csv'; $env:NF_LR = 3e-4
 python -m netfilter.train 15000 net_k1 ckpt/net_v12.pt   # I used the step-12000 snapshot from ckpt/snap/ as ckpt/net_k1.pt
 $env:NF_MESH_W = 14; $env:NF_SMIN = 0.3; $env:NF_PREAL = 0.5; $env:NF_LR = 2e-4
 python -m netfilter.train 15000 net_k2 ckpt/net_k1.pt
-Remove-Item Env:NF_KEEP_ROPE, Env:NF_SNAP, Env:NF_BANK, Env:NF_TILES, Env:NF_LR, Env:NF_MESH_W, Env:NF_SMIN, Env:NF_PREAL
+
+# net_k3: add perspective nets and motion blur (I used the step-6000 snapshot; later steps fit my synthetic nets better but the real frames worse)
+$env:NF_P3D = 0.6; $env:NF_PMB = 0.3; $env:NF_MESH_W = 10; $env:NF_PREAL = 0.35; $env:NF_SMIN = 0.3; $env:NF_LR = 3e-4
+python -m netfilter.train 25000 net_k3 ckpt/net_k2.pt
+Remove-Item Env:NF_KEEP_ROPE, Env:NF_SNAP, Env:NF_BANK, Env:NF_TILES, Env:NF_LR, Env:NF_MESH_W, Env:NF_SMIN, Env:NF_PREAL, Env:NF_P3D, Env:NF_PMB
 ```
 
 Run these in PowerShell from the repository root, with the virtual environment active (`.\.venv\Scripts\Activate.ps1`). `netfilter/train.py` writes a before/after image of a few real crops to `samples/train/` every 1,000 steps, and keeps a numbered copy of the weights in `ckpt/snap/` when `NF_SNAP=1`. Intermediate checkpoints differ a lot, so judge them with `tools/validate.py` (below) and pick the best one, not just the last. The `dataset/` folder is large and is excluded from git.
@@ -139,10 +143,11 @@ Run these in PowerShell from the repository root, with the virtual environment a
 ### Checking a model
 
 ```powershell
-python tools/validate.py ckpt/net_k2.pt v5 cal
+python tools/validate.py ckpt/net_k3.pt v5 cal
+python tools/validate_all.py ckpt/net_k3.pt cal
 ```
 
-This runs the model on three reported problem moments (`samples/report1/`, ignored by git, extracted from the first recording at 00:06:48:53 and 00:09:18:43) and prints three numbers: how much the net-free parts of the frame changed (collateral, should be under about 1), how much brighter the repainted ice is than the pixels the net never touched (bias, should be within about 1), how much thin-line mesh energy is left under the rope, and how many dark rope pixels are left. For a keep-rope model like `net_k2` the rope count is expected to stay high and the mesh number is the one that matters. `net_k2` gives collateral 0.6-0.8, bias +1.2, and about 7% of the mesh energy left in the static view. `net_v12` leaves under 0.5% of the rope pixels.
+This runs the model on three reported problem moments (`samples/report1/`, ignored by git, extracted from the first recording at 00:06:48:53 and 00:09:18:43) and prints three numbers: how much the net-free parts of the frame changed (collateral, should be under about 1), how much brighter the repainted ice is than the pixels the net never touched (bias, should be within about 1), how much thin-line mesh energy is left under the rope, and how many dark rope pixels are left. For a keep-rope model like `net_k2` the rope count is expected to stay high and the mesh number is the one that matters. `net_k2` gives collateral 0.6-0.8, bias +1.2, and about 7% of the mesh energy left in the static view. `tools/validate_all.py` scores a model on every reported frame at once (`samples/report1/r1` to `r10`): the fraction of thin-line net energy left in the lower 70% of the frame, and the change in the top quarter. `net_v12` leaves 0.38, `net_k2` 0.48 (its rope is kept, which counts against it), and `net_k3` 0.39, with collateral under 1.2 for all. `net_v12` leaves under 0.5% of the rope pixels.
 
 ## Repository layout
 
@@ -155,7 +160,7 @@ This runs the model on three reported problem moments (`samples/report1/`, ignor
 
 ## Current status
 
-Measured on an RTX 4090 Laptop GPU (Ryzen 9 7945HX), with `net_v12` and `net_k2` (the same size, so the same speed). These are best-case numbers with the GPU not shared with other applications. When other programs were using the GPU, mean times were twice as long:
+Measured on an RTX 4090 Laptop GPU (Ryzen 9 7945HX), with the `net_v12`, `net_k2` and `net_k3` models (the same size, so the same speed). These are best-case numbers with the GPU not shared with other applications. When other programs were using the GPU, mean times were twice as long:
 
 | | Model + calibration (TensorRT, GPU idle otherwise) |
 | --- | --- |
@@ -169,6 +174,7 @@ Measured on an RTX 4090 Laptop GPU (Ryzen 9 7945HX), with `net_v12` and `net_k2`
 - Late frames can be dropped, passed through, or never skipped (`--late`).
 
 **Not yet working**
+- **Big oblique nets.** In the frames reported at 00:00:52:51, 00:01:25:41, 00:01:36:26 and 00:01:55:36, `net_k3` removes most of the near net, but some mesh remains under the rope and in the distant part of the net, and repainted ice can look mottled. In the motion-blurred frame at 00:02:01:12 most of the net is still visible. Extra synthetic training made the real frames worse after about 6,000 steps, so the next gain needs real examples, not more rendered ones.
 - **Mesh near the rope in oblique or sagging nets.** In the frame at 00:01:35:25 the strip of mesh within about 100 px under the rope is only partly removed. Lines there are curved and doubled by their shadows on the ice, which the training nets don't imitate well.
 - **Wide diagonal shots.** Some rope remains, and a thin vertical support cord in the net is sometimes left behind.
 - **Ice detail under the net.** Markings such as faceoff dots come out slightly smoothed.
