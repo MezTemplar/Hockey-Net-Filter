@@ -72,7 +72,12 @@ int main(int argc, char** argv) {
         std::vector<uint8_t> buf(PS); printf("streaming stdin as NDI '%s' at %.0f fps%s\n", argv[2], fps, ts ? " with timestamp overlay" : "");
         const long long fpsI = (long long)llround(fps), startFrames = (long long)llround(start * fps);
         long long idx = 0; std::string lastTxt; TextMask mask;
+        auto fpsT0 = std::chrono::steady_clock::now(); long fpsN = 0;
         while (fread(buf.data(), 1, PS, stdin) == PS) {
+            if (++fpsN >= 30) {
+                auto now = std::chrono::steady_clock::now(); double el = std::chrono::duration<double>(now - fpsT0).count();
+                if (el >= 1.0) { fprintf(stderr, "\r%.1f fps sent   ", fpsN / el); fpsT0 = now; fpsN = 0; }
+            }
             if (ts) {
                 long long tot = startFrames + idx++, sec = tot / fpsI; char t[64];
                 snprintf(t, sizeof t, "%02lld:%02lld:%02lld:%02lld", sec / 3600, (sec / 60) % 60, sec % 60, tot % fpsI);

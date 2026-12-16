@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.0
 <#
 .SYNOPSIS
 Streams a video file as the NDI source "NETIN" (1080p60, UYVY).
@@ -21,6 +21,18 @@ $label  = [IO.Path]::GetFileNameWithoutExtension($Video)
 $startS = $Start.ToString([Globalization.CultureInfo]::InvariantCulture)
 $extra  = @(if ($Timestamp) { '--timestamp' })
 
-# PowerShell 7.4+ passes the raw bytes between native commands unchanged.
-& $ffmpeg -hide_banner -loglevel error -ss $startS -i $Video -an -vf 'scale=1920:1080,fps=60' -pix_fmt uyvy422 -f rawvideo - |
-    & $ndi pipe NETIN 60 uyvy --start $startS --label $label @extra
+$env:PV_FFMPEG = $ffmpeg
+$env:PV_NDI = $ndi
+$env:PV_VIDEO = $Video
+$env:PV_START = $startS
+$env:PV_LABEL = $label
+$env:PV_EXTRA = ($extra -join ' ')
+$cmdLine = '""%PV_FFMPEG%" -hide_banner -loglevel error -ss %PV_START% -i "%PV_VIDEO%" -an -vf "scale=1920:1080,fps=60" -pix_fmt uyvy422 -f rawvideo - | "%PV_NDI%" pipe NETIN 60 uyvy --start %PV_START% --label "%PV_LABEL%" %PV_EXTRA%"'
+$exitCode = 0
+try {
+    cmd /d /s /c $cmdLine
+    $exitCode = $LASTEXITCODE
+} finally {
+    Remove-Item Env:PV_FFMPEG, Env:PV_NDI, Env:PV_VIDEO, Env:PV_START, Env:PV_LABEL, Env:PV_EXTRA -ErrorAction SilentlyContinue
+}
+if ($exitCode -ne 0) { exit $exitCode }

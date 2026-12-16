@@ -54,7 +54,7 @@ cd app
 .\build.ps1
 ```
 
-This produces `app\build\netfilter.exe` and `app\build\ndi_test.exe` and copies the NDI and TensorRT DLLs next to them. `preview.ps1` needs PowerShell 7.4 or later, so that the video bytes pass unchanged between ffmpeg and `ndi_test.exe`.
+This produces `app\build\netfilter.exe` and `app\build\ndi_test.exe` and copies the NDI and TensorRT DLLs next to them. `preview.ps1` uses `cmd.exe` for the video pipe, so it works with any PowerShell 7 version.
 
 ### 2. Build a TensorRT engine from a trained model
 
