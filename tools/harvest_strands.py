@@ -17,14 +17,21 @@ def work(p):
     keep = np.zeros_like(cand)
     for k in LINES: keep |= cv2.morphologyEx(cand, cv2.MORPH_OPEN, k)
     dens = cv2.boxFilter(keep.astype(np.float32), -1, (61, 61))
-    M = cv2.dilate(keep, np.ones((3, 3), np.uint8)) * (dens > 0.07)
-    if M.sum() < 3000: return []
+    thick = cv2.dilate(cv2.morphologyEx(cand, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8)), np.ones((5, 5), np.uint8))   # sticks, ropes, players: wider than a net strand
+    M = cv2.dilate(keep, np.ones((3, 3), np.uint8)) * (dens > 0.07) * (1 - thick)
+    sticks = []   # isolated long thin dark lines (sticks, scuffs): the model must leave these alone
+    lone = ((keep > 0) & (dens <= 0.07)).astype(np.uint8)
+    for y in range(0, 1080 - 383, 96):
+        for x in range(0, 1920 - 383, 96):
+            if lone[y:y+384, x:x+384].mean() > 0.002 and M[y:y+384, x:x+384].mean() < 0.001:
+                t = im[y:y+384, x:x+384, ::-1].copy(); sticks.append((t, t.copy(), np.ones((384, 384), np.uint8)))
+    if M.sum() < 3000: return [('S', sticks)]
     T = cv2.inpaint(im, M * 255, 3, cv2.INPAINT_TELEA)   # fills from the neighbours without the brightening bias of a closing
-    out = []
+    out = [('S', sticks)]
     for y in range(0, 1080 - 383, 192):
         for x in range(0, 1920 - 383, 192):
             m = M[y:y+384, x:x+384]
-            if m.mean() > 0.01: out.append((im[y:y+384, x:x+384, ::-1].copy(), T[y:y+384, x:x+384, ::-1].copy(), m.copy()))
+            if m.mean() > 0.01: out.append(('N', (im[y:y+384, x:x+384, ::-1].copy(), T[y:y+384, x:x+384, ::-1].copy(), m.copy())))
     return out
 if __name__ == '__main__':
     random.seed(9); sc = {}
@@ -33,8 +40,9 @@ if __name__ == '__main__':
         if '/raw/' in f and float(r['score']) > 0.01 and os.path.basename(f)[:-4] not in HOLD: sc[f] = float(r['score'])
     files = sorted(sc); print(len(files), 'frames', flush=True); tiles = []
     with ThreadPoolExecutor(6) as ex:
-        for o in ex.map(work, files): tiles += o
-    random.shuffle(tiles); tiles = tiles[:3000]
+        for o in ex.map(work, files): tiles += [(k, v) for k, v in o] if o and isinstance(o[0], tuple) and o[0][0] in ('S', 'N') else o
+    stick_tiles = [t for kind, v in tiles if kind == 'S' for t in v]; tiles = [v for kind, v in tiles if kind == 'N']
+    random.shuffle(tiles); tiles = tiles[:3000]; random.shuffle(stick_tiles); stick_tiles = stick_tiles[:2500]; print(len(stick_tiles), 'stick/line identity tiles')
     # identity tiles from the top of the frame (ceiling trusses, glass): the model must leave these alone
     allf = sorted(f.replace(chr(92), '/') for f in glob.glob('dataset/raw/*.jpg') if os.path.basename(f)[:-4] not in HOLD); ident = []
     for f in random.sample(allf, 700):
@@ -44,7 +52,7 @@ if __name__ == '__main__':
     for f in random.sample(idle, min(len(idle), 1800)):
         im = cv2.imread(f); x = random.randrange(0, 1920 - 383, 32); y = random.randrange(230, 300); t = im[y:y+384, x:x+384, ::-1].copy(); ident.append((t, t.copy(), np.ones((384, 384), np.uint8)))
     print(len(ident), 'identity tiles')
-    tiles += ident
+    tiles += ident + stick_tiles
     np.save('dataset/strand_img.npy', np.stack([t[0] for t in tiles])); np.save('dataset/strand_tgt.npy', np.stack([t[1] for t in tiles])); np.save('dataset/strand_mask.npy', np.stack([t[2] for t in tiles]))
     print(len(tiles), 'tiles, mean masked fraction', float(np.mean([t[2].mean() for t in tiles])))
     sel = random.sample(range(len(tiles)), 8)
