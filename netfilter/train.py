@@ -45,6 +45,11 @@ if GW > 0:
     assert CROP == 384, 'gap loss needs NF_CROP=384'
     GAPI = torch.from_numpy(np.load('dataset/gap_img.npy')).to(dev).permute(0, 3, 1, 2).contiguous(); GAPM = torch.from_numpy(np.load('dataset/gap_mask.npy')).to(dev)
     print('gap tiles', GAPI.shape, flush=True)
+SW = float(os.environ.get('NF_STRAND_W', 0)); SB = int(os.environ.get('NF_STRAND_BS', 4))
+if SW > 0:
+    assert CROP == 384, 'strand loss needs NF_CROP=384'
+    SI = torch.from_numpy(np.load('dataset/strand_img.npy')).to(dev).permute(0, 3, 1, 2).contiguous(); ST = torch.from_numpy(np.load('dataset/strand_tgt.npy')).to(dev).permute(0, 3, 1, 2).contiguous(); SM = torch.from_numpy(np.load('dataset/strand_mask.npy')).to(dev)
+    print('strand tiles', SI.shape, flush=True)
 banks = os.environ.get('NF_BANK', '').split(',')  # '' = mixed bank, 'rope' = rope-containing patches only
 BANK = torch.from_numpy(np.concatenate([np.load(f'dataset/alpha_bank{"_" + b if b else ""}.npy') for b in banks])).to(dev)  # uint8 N,384,384
 FG = torch.from_numpy(np.concatenate([np.load(f'dataset/fg_bank{"_" + b if b else ""}.npy') for b in banks])).to(dev)  # uint8 N,384,384,3 (BGR)
@@ -89,15 +94,20 @@ for step in range(1, STEPS + 1):
     clean = batch()
     net, a, tgt, rope_a = make_net(clean)
     if PMB > 0 and random.random() < PMB:  # camera motion smears the whole image, net included, so blur input and target alike
-        mk = motion_blur_kernel(random.uniform(3, 25), random.uniform(0, math.pi), dev); net, tgt = motion_blur(net, mk), motion_blur(tgt, mk)
+        hz = random.random() < float(os.environ.get('NF_MB_H', 0)); mk = motion_blur_kernel(random.uniform(6, 50) if hz else random.uniform(3, 25), random.gauss(0, 0.12) if hz else random.uniform(0, math.pi), dev); net, tgt = motion_blur(net, mk), motion_blur(tgt, mk)
     if GW > 0:
         gi = torch.randint(0, GAPI.shape[0], (GB,), device=dev); xr = GAPI[gi].float() / 255; mr = GAPM[gi].float().unsqueeze(1)
         if random.random() < 0.5: xr, mr = xr.flip(3), mr.flip(3)
         net_in = torch.cat([net, xr])
     else: net_in = net
+    if SW > 0:
+        si = torch.randint(0, SI.shape[0], (SB,), device=dev); xs, ts, ms = SI[si].float() / 255, ST[si].float() / 255, SM[si].float().unsqueeze(1)
+        if random.random() < 0.5: xs, ts, ms = xs.flip(3), ts.flip(3), ms.flip(3)
+        net_in = torch.cat([net_in, xs])
     with torch.autocast('cuda', dtype=torch.bfloat16):
         out = m(net_in.contiguous(memory_format=torch.channels_last))
     out = out.float()
+    if SW > 0: out_s = out[-SB:]; out = out[:-SB]
     if GW > 0: out, out_r = out[:BS], out[BS:]
     w = 1 + 6 * F.max_pool2d(a, 5, 1, 2).clamp(0, 1) + RW * F.max_pool2d((a > 0.7).float(), 5, 1, 2)
     if KEEP: w = 1 + float(os.environ.get('NF_MESH_W', 6)) * F.max_pool2d(a, 5, 1, 2).clamp(0, 1)
@@ -109,10 +119,12 @@ for step in range(1, STEPS + 1):
         den = F.avg_pool2d(mr, 15, 1, 7); ref = F.avg_pool2d(xr * mr, 15, 1, 7) / den.clamp(min=1e-3); valid = (den > 0.1).float()
         lf_l = ((F.avg_pool2d(out_r, 15, 1, 7) - ref).abs() * valid).sum() / (valid.sum() * 3 + 1)
         loss = loss + GW * gap_l + LFW * lf_l
+    if SW > 0:
+        mw = ms; strand_l = ((out_s - ts).abs() * mw).sum() / (mw.sum() * 3 + 1); loss = loss + SW * strand_l
     opt.zero_grad(set_to_none=True); loss.backward(); torch.nn.utils.clip_grad_norm_(m.parameters(), 1.0); opt.step(); sched.step()
     with torch.no_grad():
         for pe, pm in zip(ema.parameters(), m.parameters()): pe.lerp_(pm, 1 - 0.999)
-    if step % 100 == 0: print(step, f'{loss.item():.4f}', f'gap {gap_l.item() if GW > 0 else 0:.4f} lf {lf_l.item() if GW > 0 else 0:.4f}', f'{time.time()-t0:.0f}s', flush=True)
+    if step % 100 == 0: print(step, f'{loss.item():.4f}', f'gap {gap_l.item() if GW > 0 else 0:.4f} strand {strand_l.item() if SW > 0 else 0:.4f}', f'{time.time()-t0:.0f}s', flush=True)
     if step % 1000 == 0 or step == STEPS:
         torch.save(ema.state_dict(), f'ckpt/{NAME}.pt')
         if os.environ.get('NF_SNAP'): Path('ckpt/snap').mkdir(exist_ok=True); torch.save(ema.state_dict(), f'ckpt/snap/{NAME}_{step:06d}.pt')

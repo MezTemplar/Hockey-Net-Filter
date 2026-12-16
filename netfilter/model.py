@@ -85,3 +85,31 @@ class Calibrated(nn.Module):
         delta = _sep_avg(delta, self.smooth)
         delta = F.interpolate(delta, scale_factor=2, mode='bilinear', align_corners=False)
         return (out + self.strength * delta).clamp(0, 1)
+
+
+def _vmax(x, k): return F.max_pool2d(x, (k, 1), 1, (k // 2, 0))
+def _hmax(x, k): return F.max_pool2d(x, (1, k), 1, (0, k // 2))
+
+
+class StrandFilter(nn.Module):
+    """Removes the thin, long, nearly horizontal strands the network leaves behind, mostly in motion-blurred pans where
+    the vertical net lines smear away and only the horizontal ones stay sharp. A strand is a dark line thinner than `k` rows
+    and at least `run` px long; it is filled from the rows above and below. It acts only where several strands sit
+    together (a net, not a stick) and where the network has already changed the picture (not on ceiling trusses)."""
+    def __init__(self, base, k=9, thr=0.04, run=15, dens_win=41, dens_lo=0.015, dens_hi=0.045, gate_win=31, gate_k=40.0):
+        super().__init__()
+        self.base, self.k, self.thr, self.run, self.dens_win, self.dens_lo, self.dens_hi, self.gate_win, self.gate_k = base, k, thr, run, dens_win, dens_lo, dens_hi, gate_win, gate_k
+    def forward(self, x):
+        out = self.base(x)
+        y = out.mean(1, keepdim=True)
+        clo = -_vmax(-_vmax(y, self.k), self.k)                       # vertical closing
+        cand = ((clo - y) > self.thr).to(x.dtype)
+        r = self.run
+        lh = _hmax(-_hmax(-cand, r), r)                                # horizontal opening: keep runs of at least `run` px (drops vertical features)
+        dens = F.avg_pool2d(lh, self.dens_win, 1, self.dens_win // 2, count_include_pad=False)
+        gate = ((dens - self.dens_lo) / (self.dens_hi - self.dens_lo)).clamp(0, 1)
+        changed = F.avg_pool2d((out - x).abs().mean(1, keepdim=True), self.gate_win, 1, self.gate_win // 2, count_include_pad=False)
+        gate = gate * (changed * self.gate_k).clamp(0, 1)
+        m = _vmax(lh, 3) * gate                                        # include the strand's soft edges
+        filled = -_vmax(-_vmax(out, self.k), self.k)                  # closing of the RGB output
+        return out * (1 - m) + filled * m

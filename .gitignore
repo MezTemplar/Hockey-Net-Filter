@@ -19,3 +19,7 @@ ckpt/net_v11.pt
 ckpt/net_k1*
 ckpt/net_v12.pt.bak
 ckpt/net_k2_*.engine
+ckpt/net_s1*
+ckpt/net_s2*
+ckpt/net_s3*
+ckpt/net_k4*
