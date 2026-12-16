@@ -135,11 +135,7 @@ python -m netfilter.train 15000 net_k2 ckpt/net_k1.pt
 # net_k3: add perspective nets and motion blur (I used the step-6000 snapshot; later steps fit my synthetic nets better but the real frames worse)
 $env:NF_P3D = 0.6; $env:NF_PMB = 0.3; $env:NF_MESH_W = 10; $env:NF_PREAL = 0.35; $env:NF_SMIN = 0.3; $env:NF_LR = 3e-4
 python -m netfilter.train 25000 net_k3 ckpt/net_k2.pt
-
-# net_s4: add the real-strand loss (python tools/harvest_strands.py builds dataset/strand_*.npy first; I used the step-1000 snapshot)
-$env:NF_STRAND_W = 2; $env:NF_STRAND_BS = 6; $env:NF_LR = 1.5e-4
-python -m netfilter.train 6000 net_s4 ckpt/net_k3.pt
-Remove-Item Env:NF_KEEP_ROPE, Env:NF_SNAP, Env:NF_BANK, Env:NF_TILES, Env:NF_LR, Env:NF_MESH_W, Env:NF_SMIN, Env:NF_PREAL, Env:NF_P3D, Env:NF_PMB, Env:NF_STRAND_W, Env:NF_STRAND_BS
+Remove-Item Env:NF_KEEP_ROPE, Env:NF_SNAP, Env:NF_BANK, Env:NF_TILES, Env:NF_LR, Env:NF_MESH_W, Env:NF_SMIN, Env:NF_PREAL, Env:NF_P3D, Env:NF_PMB
 ```
 
 Run these in PowerShell from the repository root, with the virtual environment active (`.\.venv\Scripts\Activate.ps1`). `netfilter/train.py` writes a before/after image of a few real crops to `samples/train/` every 1,000 steps, and keeps a numbered copy of the weights in `ckpt/snap/` when `NF_SNAP=1`. Intermediate checkpoints differ a lot, so judge them with `tools/validate.py` (below) and pick the best one, not just the last. The `dataset/` folder is large and is excluded from git.
