@@ -66,9 +66,10 @@ class Calibrated(nn.Module):
     Reference brightness comes from pixels away from any thin dark line in the *input* (the net does not change them);
     where the model's output is locally brighter than that reference, it is pulled back. Gated to regions the model changed.
     Line detection runs at full resolution; the smooth correction is computed at half resolution."""
-    def __init__(self, base, thr=10 / 255., win=11, gate_win=15, gate_k=40.0, strength=1.5, smooth=7, dark=0.12):
+    def __init__(self, base, thr=10 / 255., win=11, gate_win=15, gate_k=40.0, strength=1.5, smooth=7, dark=0.12, two_sided=False, gf_r=12, gf_eps=0.005, gf_lo=0.03, gf_hi=0.07):
         super().__init__()
-        self.base, self.thr, self.win, self.gate_win, self.gate_k, self.strength, self.smooth, self.dark = base, thr, win, gate_win, gate_k, strength, smooth, dark
+        self.base, self.thr, self.win, self.gate_win, self.gate_k, self.strength, self.smooth, self.dark, self.two_sided = base, thr, win, gate_win, gate_k, strength, smooth, dark, two_sided
+        self.gf_r, self.gf_eps, self.gf_lo, self.gf_hi = gf_r, gf_eps, gf_lo, gf_hi
     def forward(self, x):
         out = self.base(x)
         y = x.mean(1, keepdim=True)
@@ -81,10 +82,20 @@ class Calibrated(nn.Module):
         G2, xG2, out2, d2 = h(G) * keep, h(x * G) * keep, h(out), h(d)
         den = _sep_avg(G2, self.win); ref = _sep_avg(xG2, self.win) / den.clamp(min=1e-3); lf = _sep_avg(out2, self.win)
         gate = (_sep_avg(d2, self.gate_win) * self.gate_k).clamp(0, 1)
-        delta = (ref - lf).clamp(max=0) * ((den - 0.05) / 0.15).clamp(0, 1) * gate
+        delta = (ref - lf) if self.two_sided else (ref - lf).clamp(max=0)
+        delta = delta * ((den - 0.05) / 0.15).clamp(0, 1) * gate
         delta = _sep_avg(delta, self.smooth)
         delta = F.interpolate(delta, scale_factor=2, mode='bilinear', align_corners=False)
-        return (out + self.strength * delta).clamp(0, 1)
+        out = (out + self.strength * delta).clamp(0, 1)
+        if self.gf_eps <= 0: return out
+        # Where the network rewrote a lot of the picture (dense net) its repaint can be cloudy. A self-guided filter flattens low-contrast
+        # variation there and keeps strong edges (rope, players, sticks, ice lines).
+        I = F.avg_pool2d(out, 2); k = 2 * self.gf_r + 1
+        mean = _sep_avg(I, k); var = _sep_avg(I * I, k) - mean * mean
+        a = var / (var + self.gf_eps); smooth_ = _sep_avg(a, k) * I + _sep_avg(mean - a * mean, k)
+        ch = _sep_avg(F.avg_pool2d((out - x).abs().mean(1, keepdim=True), 2), 31)
+        g = ((ch - self.gf_lo) / (self.gf_hi - self.gf_lo)).clamp(0, 1)
+        return (out + F.interpolate((smooth_ - I) * g, scale_factor=2, mode='bilinear', align_corners=False)).clamp(0, 1)
 
 
 def _vmax(x, k): return F.max_pool2d(x, (k, 1), 1, (k // 2, 0))
