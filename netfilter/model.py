@@ -66,12 +66,13 @@ class Calibrated(nn.Module):
     Reference brightness comes from pixels away from any thin dark line in the *input* (the net does not change them);
     where the model's output is locally brighter than that reference, it is pulled back. Gated to regions the model changed.
     Line detection runs at full resolution; the smooth correction is computed at half resolution."""
-    def __init__(self, base, thr=10 / 255., win=11, gate_win=15, gate_k=40.0, strength=1.5, smooth=7, dark=0.12, two_sided=False, gf_r=12, gf_eps=0.005, gf_lo=0.03, gf_hi=0.07):
+    def __init__(self, base, thr=10 / 255., win=11, gate_win=15, gate_k=40.0, strength=1.5, smooth=7, dark=0.12, two_sided=False, gf_r=12, gf_eps=0.0, gf_lo=0.03, gf_hi=0.07, no_darken=None):
         super().__init__()
         self.base, self.thr, self.win, self.gate_win, self.gate_k, self.strength, self.smooth, self.dark, self.two_sided = base, thr, win, gate_win, gate_k, strength, smooth, dark, two_sided
-        self.gf_r, self.gf_eps, self.gf_lo, self.gf_hi = gf_r, gf_eps, gf_lo, gf_hi
+        self.gf_r, self.gf_eps, self.gf_lo, self.gf_hi, self.no_darken = gf_r, gf_eps, gf_lo, gf_hi, no_darken
     def forward(self, x):
         out = self.base(x)
+        if self.no_darken is not None: out = torch.maximum(out, x - self.no_darken)   # a dark net only ever darkens: removing it never makes a pixel darker
         y = x.mean(1, keepdim=True)
         clo = -_sep_max(-_sep_max(y, 5), 5)
         G = 1 - _sep_max(((clo - y) > self.thr).to(x.dtype), 5)
