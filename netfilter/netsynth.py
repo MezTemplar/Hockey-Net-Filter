@@ -3,6 +3,10 @@
 import math, torch, torch.nn.functional as F
 
 
+import os
+C0LO = float(os.environ.get('NF_C0LO', 10))   # smallest cell size (px) of the perspective net at the image centre
+
+
 def _u(n, lo, hi, dev):
     return torch.rand(n, device=dev) * (hi - lo) + lo
 
@@ -128,7 +132,7 @@ def render_net3d(n, h, w, dev='cuda'):
     dotN = N[0] * rx + N[1] * ry + N[2]
     valid = (dotN > 0.08).float(); dotN = dotN.clamp(min=0.08)
     u = (Uv[0] * rx + Uv[1] * ry + Uv[2]) / dotN; v = (Vv[0] * rx + Vv[1] * ry + Vv[2]) / dotN
-    c0 = P(10, 60)                                   # cell size in px at the image centre
+    c0 = P(C0LO, 60)                                   # cell size in px at the image centre
     tc = 1 / (N[2] * 1.0)                            # depth of the plane at the centre ray
     s = c0 * tc / f                                   # cell size in plane units
     ux, uy = _grad(u); vx, vy = _grad(v)

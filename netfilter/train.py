@@ -45,6 +45,8 @@ if GW > 0:
     assert CROP == 384, 'gap loss needs NF_CROP=384'
     GAPI = torch.from_numpy(np.load('dataset/gap_img.npy')).to(dev).permute(0, 3, 1, 2).contiguous(); GAPM = torch.from_numpy(np.load('dataset/gap_mask.npy')).to(dev)
     print('gap tiles', GAPI.shape, flush=True)
+BW_ = float(os.environ.get('NF_BAND_W', 0))
+def band(x): y = x.mean(1, keepdim=True); return F.avg_pool2d(y, 5, 1, 2) - F.avg_pool2d(y, 25, 1, 12)   # brightness variation at 5-25 px: leftover mesh haze and hallucinated clouds
 SW = float(os.environ.get('NF_STRAND_W', 0)); SB = int(os.environ.get('NF_STRAND_BS', 4))
 if SW > 0:
     assert CROP == 384, 'strand loss needs NF_CROP=384'
@@ -114,6 +116,7 @@ for step in range(1, STEPS + 1):
     l1 = ((out - tgt).abs() * w).mean()
     lg = (grad(out) - grad(tgt)).abs().mean()
     loss = l1 + 0.5 * lg
+    if BW_ > 0: bm = F.max_pool2d(a, 15, 1, 7); band_l = ((band(out) - band(tgt)).abs() * bm).sum() / (bm.sum() + 1); loss = loss + BW_ * band_l
     if GW > 0:
         gap_l = ((out_r - xr).abs() * mr).sum() / (mr.sum() * 3 + 1)
         den = F.avg_pool2d(mr, 15, 1, 7); ref = F.avg_pool2d(xr * mr, 15, 1, 7) / den.clamp(min=1e-3); valid = (den > 0.1).float()
@@ -124,7 +127,7 @@ for step in range(1, STEPS + 1):
     opt.zero_grad(set_to_none=True); loss.backward(); torch.nn.utils.clip_grad_norm_(m.parameters(), 1.0); opt.step(); sched.step()
     with torch.no_grad():
         for pe, pm in zip(ema.parameters(), m.parameters()): pe.lerp_(pm, 1 - 0.999)
-    if step % 100 == 0: print(step, f'{loss.item():.4f}', f'gap {gap_l.item() if GW > 0 else 0:.4f} strand {strand_l.item() if SW > 0 else 0:.4f}', f'{time.time()-t0:.0f}s', flush=True)
+    if step % 100 == 0: print(step, f'{loss.item():.4f}', f'band {band_l.item() if BW_ > 0 else 0:.4f} gap {gap_l.item() if GW > 0 else 0:.4f} strand {strand_l.item() if SW > 0 else 0:.4f}', f'{time.time()-t0:.0f}s', flush=True)
     if step % 1000 == 0 or step == STEPS:
         torch.save(ema.state_dict(), f'ckpt/{NAME}.pt')
         if os.environ.get('NF_SNAP'): Path('ckpt/snap').mkdir(exist_ok=True); torch.save(ema.state_dict(), f'ckpt/snap/{NAME}_{step:06d}.pt')

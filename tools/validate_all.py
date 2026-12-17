@@ -8,7 +8,9 @@ import torch, cv2, numpy as np, sys, glob, os, re
 sys.path.insert(0, '.')
 from netfilter.model import NetRemoverV5, Calibrated
 ck = sys.argv[1]; m = NetRemoverV5().cuda().eval(); m.load_state_dict(torch.load(ck))
-if len(sys.argv) > 2: m = Calibrated(m, gf_eps=float(os.environ.get('NF_GF_EPS', 0.0)), gf_r=int(os.environ.get('NF_GF_R', 12))).cuda().eval()
+if len(sys.argv) > 2: m = Calibrated(m, gf_eps=float(os.environ.get('NF_GF_EPS', 0.0)), gf_r=int(os.environ.get('NF_GF_R', 12)), lf_eps=float(os.environ.get('NF_LF_EPS', 0.02)), lf_r=int(os.environ.get('NF_LF_R', 5)), lf_scale=int(os.environ.get('NF_LF_S', 8))).cuda().eval()
+base_m = m; PASSES = int(os.environ.get('NF_PASSES', 1))
+m = (lambda x: base_m(x)) if PASSES == 1 else (lambda x: [x := base_m(x) for _ in range(PASSES)][-1])
 K5 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)); ratios, colls = [], []; line = []; stick = None; clouds = []
 STICKS = [(slice(450, 520), slice(140, 290)), (slice(565, 600), slice(345, 590))]   # two hockey sticks in r16 (open ice, must stay)
 for f in sorted([p for p in glob.glob('samples/report1/r*_raw.png') if re.fullmatch(r'r\d+_raw\.png', os.path.basename(p))], key=lambda p: int(os.path.basename(p)[1:].split('_')[0])):
