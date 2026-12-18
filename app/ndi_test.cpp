@@ -3,6 +3,8 @@
 //     -- reads raw 1920x1080 frames from stdin (e.g. from ffmpeg) and sends them as an NDI source.
 //        --timestamp burns a small yellow top-centre "label  HH:MM:SS:FF" counter into every frame
 //        (FF = frame within the second); --start is the video position of the first frame in seconds.
+//        --audio <pipe name> creates the Windows named pipe \\.\pipe\<pipe name>, which ffmpeg can write raw interleaved
+//        f32le audio to (default 48000 Hz, 2 ch; override with --audio-rate / --audio-channels). It is sent as NDI audio.
 //        Options must come after the positional arguments.
 // ndi_test grab <source substring> <out.raw> <count>   -- saves N BGRA frames from an NDI source
 #include <Processing.NDI.Lib.h>
@@ -66,9 +68,27 @@ int main(int argc, char** argv) {
     NDIlib_initialize(); std::string mode = argv[1];
     if (mode == "pipe") {
         _setmode(_fileno(stdin), _O_BINARY); double fps = argc > 3 ? atof(argv[3]) : 60; bool uy = argc > 4 && !strcmp(argv[4], "uyvy"); const size_t PS = uy ? (size_t)W * H * 2 : FS;
-        NDIlib_send_create_t sc; sc.p_ndi_name = argv[2]; sc.clock_video = true; auto s = NDIlib_send_create(&sc);
-        bool ts = false; double start = 0; std::string label;
-        for (int i = 3; i < argc; i++) { std::string a = argv[i]; if (a == "--timestamp") ts = true; else if (a == "--start" && i + 1 < argc) start = atof(argv[++i]); else if (a == "--label" && i + 1 < argc) label = argv[++i]; }
+        bool ts = false; double start = 0; std::string label, audioPipe; int aRate = 48000, aCh = 2;
+        for (int i = 3; i < argc; i++) { std::string a = argv[i]; if (a == "--timestamp") ts = true; else if (a == "--start" && i + 1 < argc) start = atof(argv[++i]); else if (a == "--label" && i + 1 < argc) label = argv[++i];
+            else if (a == "--audio" && i + 1 < argc) audioPipe = argv[++i]; else if (a == "--audio-rate" && i + 1 < argc) aRate = atoi(argv[++i]); else if (a == "--audio-channels" && i + 1 < argc) aCh = atoi(argv[++i]); }
+        HANDLE ap = INVALID_HANDLE_VALUE;
+        if (!audioPipe.empty()) {
+            ap = CreateNamedPipeA(("\\\\.\\pipe\\" + audioPipe).c_str(), PIPE_ACCESS_INBOUND, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT, 1, 0, 1 << 20, 0, nullptr);
+            if (ap == INVALID_HANDLE_VALUE || aRate <= 0 || aCh <= 0) { fprintf(stderr, "cannot create audio pipe '%s' (error %lu)\n", audioPipe.c_str(), GetLastError()); return 1; }
+        }
+        NDIlib_send_create_t sc; sc.p_ndi_name = argv[2]; sc.clock_video = true; sc.clock_audio = ap != INVALID_HANDLE_VALUE; auto s = NDIlib_send_create(&sc);
+        std::thread audioThread;
+        if (ap != INVALID_HANDLE_VALUE) audioThread = std::thread([&] {  // raw interleaved f32le from the pipe -> planar NDI audio, 20 ms chunks
+            if (!ConnectNamedPipe(ap, nullptr) && GetLastError() != ERROR_PIPE_CONNECTED) return;
+            const int N = aRate / 50; std::vector<float> in((size_t)N * aCh), planar((size_t)N * aCh);
+            for (;;) {
+                size_t want = in.size() * sizeof(float), got = 0;
+                while (got < want) { DWORD n = 0; if (!ReadFile(ap, (char*)in.data() + got, (DWORD)(want - got), &n, nullptr) || !n) return; got += n; }
+                for (int i = 0; i < N; i++) for (int c = 0; c < aCh; c++) planar[(size_t)c * N + i] = in[(size_t)i * aCh + c];
+                NDIlib_audio_frame_v3_t a; a.sample_rate = aRate; a.no_channels = aCh; a.no_samples = N; a.FourCC = NDIlib_FourCC_audio_type_FLTP; a.p_data = (uint8_t*)planar.data(); a.channel_stride_in_bytes = N * (int)sizeof(float);
+                NDIlib_send_send_audio_v3(s, &a);
+            }
+        });
         std::vector<uint8_t> buf(PS); printf("streaming stdin as NDI '%s' at %.0f fps%s\n", argv[2], fps, ts ? " with timestamp overlay" : "");
         const long long fpsI = (long long)llround(fps), startFrames = (long long)llround(start * fps);
         long long idx = 0; std::string lastTxt; TextMask mask;
@@ -89,6 +109,7 @@ int main(int argc, char** argv) {
             v.picture_aspect_ratio = 16.f / 9; v.frame_format_type = NDIlib_frame_format_type_progressive; v.line_stride_in_bytes = W * (uy ? 2 : 4); v.p_data = buf.data();
             NDIlib_send_send_video_v2(s, &v);
         }
+        if (audioThread.joinable()) { CancelSynchronousIo(audioThread.native_handle()); audioThread.join(); CloseHandle(ap); }
         NDIlib_send_destroy(s); return 0;
     }
     if (mode == "send") {

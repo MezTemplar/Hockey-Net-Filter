@@ -103,11 +103,12 @@ static std::vector<char> readFile(const std::string& p) {
 }
 
 int main(int argc, char** argv) {
-    std::vector<std::string> pos; std::string late = "drop", sourceName = "ndi", hdmiMode; int keepTop = 0; bool listHdmi = false, badOption = false, startSplit = false;
+    std::vector<std::string> pos; std::string late = "drop", sourceName = "ndi", hdmiMode; int keepTop = 0; bool listHdmi = false, badOption = false, startSplit = false, noAudio = false;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         if (a == "--list-hdmi") listHdmi = true;
         else if (a == "--split") startSplit = true;
+        else if (a == "--no-audio") noAudio = true;
         else if (a == "--late" || a == "--keep-top" || a == "--source" || a == "--hdmi-mode") {
             if (i + 1 >= argc) badOption = true;
             else if (a == "--late") late = argv[++i]; else if (a == "--keep-top") keepTop = atoi(argv[++i]);
@@ -117,10 +118,11 @@ int main(int argc, char** argv) {
     if (listHdmi) { HdmiCapture::listDevices(); return 0; }
     if (sourceName == "HDMI") sourceName = "hdmi"; else if (sourceName == "NDI") sourceName = "ndi";
     if (badOption || pos.size() < 3 || (late != "drop" && late != "pass" && late != "none") || (sourceName != "ndi" && sourceName != "hdmi")) {
-        printf("usage: netfilter <engine> <input source substring> <output NDI name> [--source ndi|hdmi] [--hdmi-mode WxH@fps] [--split] [--late drop|pass|none] [--keep-top <rows>]\n"
+        printf("usage: netfilter <engine> <input source substring> <output NDI name> [--source ndi|hdmi] [--hdmi-mode WxH@fps] [--split] [--no-audio] [--late drop|pass|none] [--keep-top <rows>]\n"
                "  --source ndi (default) finds an NDI source; --source hdmi matches a capture device name substring\n"
                "  --hdmi-mode WxH@fps selects a native HDMI capture mode; default is the best available mode\n"
                "  --split starts with side-by-side original and filtered halves\n"
+               "  --no-audio does not forward NDI audio (audio is forwarded by default for --source ndi)\n"
                "  --list-hdmi lists capture devices and their native modes (no engine or positional arguments needed)\n"
                "  --late drop  (default) if a frame took longer than the frame interval, discard the next input frame\n"
                "  --late pass  ...send the next frame unprocessed instead (net visible for that frame)\n"
@@ -186,8 +188,9 @@ int main(int argc, char** argv) {
             }
         }
     }
-    NDIlib_send_create_t sc; sc.p_ndi_name = outName.c_str(); sc.clock_video = false;
+    NDIlib_send_create_t sc; sc.p_ndi_name = outName.c_str(); sc.clock_video = false; sc.clock_audio = false;
     NDIlib_send_instance_t send = NDIlib_send_create(&sc);
+    auto forwardAudio = [&](NDIlib_audio_frame_v3_t& af) { NDIlib_send_send_audio_v3(send, &af); NDIlib_recv_free_audio_v3(recv, &af); };
 
     printf("Running. [b] toggle bypass  [s] toggle side-by-side  [q] quit\n");
     bool bypass = false, skipNext = false, split = startSplit;
@@ -210,10 +213,17 @@ int main(int argc, char** argv) {
             in.rateN = hdmi->fpsN(); in.rateD = hdmi->fpsD();
             in.release = [] {};
         } else {
-            if (NDIlib_recv_capture_v3(recv, &vf, nullptr, nullptr, 100) != NDIlib_frame_type_video) continue;
+            NDIlib_audio_frame_v3_t af{};
+            auto type = NDIlib_recv_capture_v3(recv, &vf, noAudio ? nullptr : &af, nullptr, 100);
+            if (type == NDIlib_frame_type_audio) { forwardAudio(af); continue; }
+            if (type != NDIlib_frame_type_video) continue;
             for (;;) {  // keep only the newest queued frame
                 NDIlib_video_frame_v2_t nf;
-                if (NDIlib_recv_capture_v3(recv, &nf, nullptr, nullptr, 0) == NDIlib_frame_type_video) { NDIlib_recv_free_video_v2(recv, &vf); vf = nf; stale++; arrived++; } else break;
+                NDIlib_audio_frame_v3_t af{};
+                auto type = NDIlib_recv_capture_v3(recv, &nf, noAudio ? nullptr : &af, nullptr, 0);
+                if (type == NDIlib_frame_type_audio) { forwardAudio(af); continue; }
+                if (type == NDIlib_frame_type_video) { NDIlib_recv_free_video_v2(recv, &vf); vf = nf; stale++; arrived++; }
+                else break;
             }
             arrived++;
             const bool uyvy = vf.FourCC == NDIlib_FourCC_video_type_UYVY || vf.FourCC == NDIlib_FourCC_video_type_UYVA;

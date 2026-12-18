@@ -76,10 +76,11 @@ TensorRT 11 only builds strongly typed networks, so the FP16 precision comes fro
 ### 3. Run it
 
 ```powershell
-.\app\build\netfilter.exe ckpt\net_k3_1080c.engine "<input source name>" NETFILTER_OUT [--source ndi|hdmi] [--split] [--late drop|pass|none] [--keep-top <rows>]
+.\app\build\netfilter.exe ckpt\net_k3_1080c.engine "<input source name>" NETFILTER_OUT [--source ndi|hdmi] [--split] [--no-audio] [--late drop|pass|none] [--keep-top <rows>]
 ```
 
 - NDI is the default source. Use `--source hdmi` to capture from a UVC device through Windows Media Foundation; the second argument then matches a case-insensitive substring of its friendly name.
+- NDI audio is forwarded to the output by default; `--no-audio` disables it. HDMI/UVC capture audio is not forwarded.
 - For the ezcap GAMEDOCK ULTRA, list its available modes with `.\app\build\netfilter.exe --list-hdmi`, then run:
 
   ```powershell
@@ -106,9 +107,9 @@ TensorRT 11 only builds strongly typed networks, so the FP16 precision comes fro
 .\app\preview.ps1 "C:\path\to\recording.avi" 300 -Timestamp
 ```
 
-This streams the recording as the NDI source `NETIN`. The start time in seconds (here 300) and `-Timestamp` are both optional. With `-Timestamp`, a small yellow counter in the top centre of every frame shows the recording's file name and the position as `HH:MM:SS:FF`, where FF is the frame within the second. Run `netfilter.exe` against `NETIN` with `--keep-top 60`, then open NDI Studio Monitor and pick `NETOUT` for the filtered feed and `NETIN` for the original. Both show the same counter, so you can quote exact moments when reporting issues.
+This streams the recording as the NDI source `NETIN`. The start time in seconds (here 300) and `-Timestamp` are both optional. With `-Timestamp`, a small yellow counter in the top centre of every frame shows the recording's file name and the position as `HH:MM:SS:FF`, where FF is the frame within the second. If the recording has audio, `preview.ps1` also sends it as NDI audio on `NETIN`; use `-NoAudio` to disable it. Run `netfilter.exe` against `NETIN` with `--keep-top 60`, then open NDI Studio Monitor and pick `NETOUT` for the filtered feed and `NETIN` for the original. Both show the same counter, so you can quote exact moments when reporting issues. The audio is forwarded to the netfilter output (`NETOUT`/`NETFILTER_OUT`) as well.
 
-Other test tools: `ndi_test.exe send <raw_bgra_file> <name>` loops a raw 1080p BGRA file as an NDI source, and `ndi_test.exe grab <name> <out.raw> <count>` saves frames from an NDI source.
+Other test tools: `ndi_test.exe send <raw_bgra_file> <name>` loops a raw 1080p BGRA file as an NDI source, and `ndi_test.exe grab <name> <out.raw> <count>` saves frames from an NDI source. `ndi_test.exe pipe <ndi name> [fps] [uyvy] --audio <pipe name>` sends raw interleaved f32le audio from the named pipe as NDI audio (default 48000 Hz, 2 channels).
 
 ## Training your own model
 
