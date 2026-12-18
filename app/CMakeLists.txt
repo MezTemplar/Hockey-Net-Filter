@@ -5,10 +5,10 @@ set(CMAKE_CUDA_ARCHITECTURES 89)
 set(NDI_DIR "C:/Program Files/NDI/NDI 6 SDK")
 set(TRT_DIR "C:/Program Files/TensorRT")
 find_package(CUDAToolkit REQUIRED)
-add_executable(netfilter main.cu)
+add_executable(netfilter main.cu hdmi_capture.cpp caption.cpp)
 target_include_directories(netfilter PRIVATE "${NDI_DIR}/Include" "${TRT_DIR}/include")
 target_link_directories(netfilter PRIVATE "${NDI_DIR}/Lib/x64" "${TRT_DIR}/lib")
-target_link_libraries(netfilter PRIVATE Processing.NDI.Lib.x64 nvinfer_11 CUDA::cudart)
+target_link_libraries(netfilter PRIVATE Processing.NDI.Lib.x64 nvinfer_11 CUDA::cudart mfplat mf mfreadwrite mfuuid ole32 gdi32)
 add_custom_command(TARGET netfilter POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${NDI_DIR}/Bin/x64/Processing.NDI.Lib.x64.dll" $<TARGET_FILE_DIR:netfilter>
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${TRT_DIR}/bin/nvinfer_11.dll" $<TARGET_FILE_DIR:netfilter>)

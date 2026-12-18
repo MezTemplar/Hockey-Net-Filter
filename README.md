@@ -1,6 +1,6 @@
 # Hockey Net Filter
 
-Real-time removal of protective netting from live hockey camera feeds, using a small neural network running on an NVIDIA GPU. It sits between the camera and your production software as an NDI filter.
+Real-time removal of protective netting from live hockey camera feeds, using a small neural network running on an NVIDIA GPU. It accepts an NDI feed or a UVC HDMI capture card and sends the filtered picture to production software over NDI.
 
 > **Status: working prototype, not yet stream-ready.** See [Current status](#current-status) for what works and what doesn't.
 
@@ -20,12 +20,12 @@ For a live stream the viewer sees ice, players and a grid of black lines in the 
 ## Approach
 
 ```
-Camera / vMix  --NDI-->  [ netfilter.exe ]  --NDI-->  vMix input
-                         NDI receive (UYVY)
+Camera / vMix  --NDI--------------------\
+                                         > [ netfilter.exe ] --NDI--> vMix input
+HDMI capture card --Media Foundation----/
                          CUDA: colour convert (+ resize for 720p)
                          TensorRT U-Net (FP16)
                          CUDA: convert back to UYVY
-                         NDI send (UYVY)
 ```
 
 1. **Model.** A small fully convolutional U-Net (`NetRemoverV5` in `netfilter/model.py`, about 1.8 M parameters) predicts a residual that is added to the input frame. Most of the work happens at half resolution and below, which keeps it fast. Pixels with no net should come out unchanged. A fixed post-step (`Calibrated`) then (a) trims any leftover over-brightening in the repainted ice, by comparing the output with the pixels the net doesn't touch (darken-only), and (b) smooths the coarse layer of the repaint (scale 20 px and up) with an edge-preserving filter, only where the network rewrote a lot of the picture. That removes most of the cloudy mottling a dense net leaves, and because it works on the coarse layer only, thin faint lines such as faceoff circles and the sticks are untouched. Both run inside the TensorRT engine and cost about 0.2 ms. (`Calibrated` also has a full-resolution smoothing option, `gf_eps`. It is off: it flattened faint faceoff circles and made white haze.)
@@ -76,12 +76,22 @@ TensorRT 11 only builds strongly typed networks, so the FP16 precision comes fro
 ### 3. Run it
 
 ```powershell
-.\app\build\netfilter.exe ckpt\net_k3_1080c.engine "<input NDI source name>" NETFILTER_OUT [--late drop|pass|none] [--keep-top <rows>]
+.\app\build\netfilter.exe ckpt\net_k3_1080c.engine "<input source name>" NETFILTER_OUT [--source ndi|hdmi] [--split] [--late drop|pass|none] [--keep-top <rows>]
 ```
 
-- The second argument is a substring of the NDI source name to connect to.
+- NDI is the default source. Use `--source hdmi` to capture from a UVC device through Windows Media Foundation; the second argument then matches a case-insensitive substring of its friendly name.
+- For the ezcap GAMEDOCK ULTRA, list its available modes with `.\app\build\netfilter.exe --list-hdmi`, then run:
+
+  ```powershell
+  .\app\build\netfilter.exe ckpt\net_k3_1080c.engine "ezcap" NETFILTER_OUT --source hdmi
+  ```
+
+- `--hdmi-mode 1920x1080@60` optionally selects a native width, height and frame rate; the requested rate must match within about 1%. If no native mode matches, the app prints the available modes.
+- Run `--list-hdmi` with the HDMI source connected. Capture cards often advertise their 1080p modes only when a signal is present.
+- HDMI capture can be NV12, YUY2 or MJPG and is converted to NDI UYVY. Lower-than-engine-size capture is resized up on the GPU. BT.709 limited range is assumed for YUV-to-RGB conversion; if the device only offers 720p30, the output will be 30 fps.
 - The third argument is the name of the NDI output. Add it as an NDI input in vMix.
 - Press `b` to toggle bypass (frames pass through unmodified) and `q` to quit.
+- `--split` starts a full-resolution wipe of the same picture: the left half is original, the right half is filtered, with a thin blue centre line and bottom captions. Press `s` to toggle it while running. This is for live demos and checking the filter; use the unsplit vMix output for actual streaming.
 - Input can be UYVY or BGRA/BGRX at any size. Use the 720 engine to get a 720p60 output as a fallback.
 - `--late` controls what happens when a frame takes longer than the frame interval:
   - `drop` (default) discards the next input frame.
